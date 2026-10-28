@@ -1,7 +1,7 @@
 """API HTTP : crée les tâches, les met en file et expose leur état.
 
 Lancement : uvicorn app.api:app --host 0.0.0.0 --port 8000
-Aucune route n'attend la génération : elles répondent tout de suite, le worker fait le travail.
+Aucune route n'attend les agents : elles répondent tout de suite, le worker fait le travail.
 """
 import socket
 import uuid
@@ -14,13 +14,14 @@ from arq.connections import RedisSettings
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from prometheus_client import Counter, make_asgi_app
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 
+from .agents import AGENTS
 from .config import settings
-from .db import Job, creer_moteur, creer_sessions, initialiser
+from .db import Job, Marque, creer_moteur, creer_sessions, initialiser
 
 POD = socket.gethostname()
-JOBS_CREES = Counter("jobs_crees_total", "Tâches de génération créées", ["format"])
+JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
 
 
 @asynccontextmanager
@@ -44,17 +45,18 @@ async def session_db(request: Request):
         yield session
 
 
-Format = Literal["linkedin", "tweet", "email"]
+ChoixAgent = Literal["auto", "contenu", "seo", "ads", "veille", "social", "reporting"]
 
 
 class DemandeJob(BaseModel):
-    sujet: str = Field(min_length=3, max_length=500)
-    format: Format = "linkedin"
+    demande: str = Field(min_length=3, max_length=20000)
+    agent: ChoixAgent = "auto"
+    # Absent : nouvelle conversation.
+    conversation_id: uuid.UUID | None = None
 
 
 class DemandeLot(BaseModel):
     nombre: int = Field(ge=1, le=100)
-    format: Format = "linkedin"
 
 
 class Etape(BaseModel):
@@ -69,38 +71,86 @@ class JobSortie(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    sujet: str
-    format: str
+    conversation_id: uuid.UUID
+    demande: str
+    agent: str
+    origine: str
     statut: str
     etapes: list[Etape]
     resultat: str | None
     erreur: str | None
+    approuve: bool
     pod_api: str
     tentatives: int
     cree_le: datetime
     maj_le: datetime
 
 
-async def _creer(request: Request, session, sujet: str, format: str) -> Job:
-    job = Job(sujet=sujet, format=format, pod_api=POD)
+class ConversationSortie(BaseModel):
+    id: uuid.UUID
+    titre: str
+    agent: str
+    statut: str
+    maj_le: datetime
+
+
+class AgentSortie(BaseModel):
+    cle: str
+    nom: str
+    description: str
+    exemples: list[str]
+
+
+class MarqueEntree(BaseModel):
+    nom: str = ""
+    site: str = ""
+    secteur: str = ""
+    description: str = ""
+    cible: str = ""
+    ton: str = ""
+    concurrents: str = ""
+
+
+class MarqueSortie(MarqueEntree):
+    model_config = ConfigDict(from_attributes=True)
+
+
+async def _marque(session) -> Marque:
+    return await session.get(Marque, 1) or Marque(id=1, **MarqueEntree().model_dump())
+
+
+async def _creer(
+    request: Request, session, demande: str, agent: str, conversation_id: uuid.UUID | None, origine: str = "chat"
+) -> Job:
+    job = Job(
+        demande=demande,
+        agent=agent,
+        origine=origine,
+        conversation_id=conversation_id or uuid.uuid4(),
+        contexte=(await _marque(session)).en_texte(),
+        pod_api=POD,
+    )
     session.add(job)
     await session.commit()
     # L'identifiant ARQ est celui de la tâche : la même tâche ne peut pas être mise deux fois en file.
     await request.app.state.file.enqueue_job("traiter_job", str(job.id), _job_id=str(job.id))
-    JOBS_CREES.labels(format).inc()
+    JOBS_CREES.labels(agent).inc()
     return job
 
 
 @app.post("/jobs", status_code=202, response_model=JobSortie)
 async def creer_job(demande: DemandeJob, request: Request, session=Depends(session_db)):
-    return await _creer(request, session, demande.sujet, demande.format)
+    return await _creer(request, session, demande.demande, demande.agent, demande.conversation_id)
 
 
 @app.post("/jobs/lot", status_code=202, response_model=list[JobSortie])
 async def creer_lot(demande: DemandeLot, request: Request, session=Depends(session_db)):
-    """Test de charge : crée plusieurs tâches d'un coup pour voir les workers se répartir le travail."""
+    """Test de charge : crée plusieurs tâches d'un coup, réparties sur les six agents."""
+    agents = list(AGENTS)
     return [
-        await _creer(request, session, f"Test de charge n°{i}", demande.format)
+        await _creer(
+            request, session, f"Test de charge n°{i}", agents[(i - 1) % len(agents)], None, origine="charge"
+        )
         for i in range(1, demande.nombre + 1)
     ]
 
@@ -117,6 +167,68 @@ async def lire_job(job_id: uuid.UUID, session=Depends(session_db)):
     if job is None:
         raise HTTPException(404, "Tâche introuvable")
     return job
+
+
+@app.post("/jobs/{job_id}/approuver", response_model=JobSortie)
+async def approuver_job(job_id: uuid.UUID, session=Depends(session_db)):
+    """Validation humaine du livrable."""
+    job = await session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "Tâche introuvable")
+    if job.statut != "termine":
+        raise HTTPException(409, "Seul un livrable terminé peut être approuvé")
+    job.approuve = True
+    await session.commit()
+    return job
+
+
+@app.get("/conversations", response_model=list[ConversationSortie])
+async def lister_conversations(session=Depends(session_db)):
+    requete = select(Job).where(Job.origine == "chat").order_by(Job.cree_le).limit(1000)
+    conversations: dict[uuid.UUID, ConversationSortie] = {}
+    for job in (await session.scalars(requete)).all():
+        premiere = conversations.get(job.conversation_id)
+        conversations[job.conversation_id] = ConversationSortie(
+            id=job.conversation_id,
+            # Le titre est la première demande ; l'état est celui de la dernière.
+            titre=premiere.titre if premiere else job.demande[:80],
+            agent=job.agent,
+            statut=job.statut,
+            maj_le=job.maj_le,
+        )
+    return sorted(conversations.values(), key=lambda c: c.maj_le, reverse=True)
+
+
+@app.get("/conversations/{conversation_id}", response_model=list[JobSortie])
+async def lire_conversation(conversation_id: uuid.UUID, session=Depends(session_db)):
+    requete = select(Job).where(Job.conversation_id == conversation_id).order_by(Job.cree_le)
+    return (await session.scalars(requete)).all()
+
+
+@app.delete("/conversations/{conversation_id}", status_code=204)
+async def supprimer_conversation(conversation_id: uuid.UUID, session=Depends(session_db)):
+    await session.execute(delete(Job).where(Job.conversation_id == conversation_id))
+    await session.commit()
+
+
+@app.get("/agents", response_model=list[AgentSortie])
+async def lister_agents():
+    return [
+        AgentSortie(cle=a.cle, nom=a.nom, description=a.description, exemples=list(a.exemples))
+        for a in AGENTS.values()
+    ]
+
+
+@app.get("/marque", response_model=MarqueSortie)
+async def lire_marque(session=Depends(session_db)):
+    return await _marque(session)
+
+
+@app.put("/marque", response_model=MarqueSortie)
+async def enregistrer_marque(entree: MarqueEntree, session=Depends(session_db)):
+    marque = await session.merge(Marque(id=1, **entree.model_dump()))
+    await session.commit()
+    return marque
 
 
 @app.get("/info")

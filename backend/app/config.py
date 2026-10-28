@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # « simule » : aucun appel payant, chaque étape attend quelques secondes et renvoie un gabarit.
-    # « claude » : chaque étape appelle l'API Claude.
+    # « claude » : chaque agent appelle l'API Claude (avec recherche web pour certains).
     generateur: Literal["simule", "claude"] = "simule"
     duree_etape_simulee: float = 3.0
     anthropic_api_key: str = ""
@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     effort: Literal["low", "medium", "high"] = "medium"
 
     # Au-delà de cette durée, une tâche est considérée comme perdue et un autre worker la reprend.
-    job_timeout: int = 120
+    # Un agent qui fait des recherches web peut travailler plusieurs minutes.
+    job_timeout: int = 600
     max_tentatives: int = 5
     jobs_par_worker: int = 5
     port_metriques_worker: int = 9100

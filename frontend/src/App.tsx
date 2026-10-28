@@ -1,181 +1,132 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Format, type Job, type Statut } from "./api";
+import { api, estActif } from "./api";
+import Conversation from "./Conversation";
+import ProfilMarque from "./ProfilMarque";
+import Supervision from "./Supervision";
+import { IconeAgent, Logo } from "./ui";
 
-const FORMATS: Record<Format, string> = {
-  linkedin: "Post LinkedIn",
-  tweet: "Tweet",
-  email: "Email de prospection",
-};
-
-const STATUTS: Record<Statut, { libelle: string; classes: string }> = {
-  en_attente: { libelle: "En attente", classes: "bg-slate-100 text-slate-700" },
-  en_cours: { libelle: "En cours", classes: "bg-amber-100 text-amber-800" },
-  termine: { libelle: "Terminé", classes: "bg-emerald-100 text-emerald-800" },
-  echec: { libelle: "Échec", classes: "bg-red-100 text-red-800" },
-};
-
-const ETAPES = ["recherche", "redaction", "relecture"];
-
-// Une couleur stable par pod, pour voir d'un coup d'œil quel worker a traité quoi.
-const COULEURS_POD = ["bg-sky-500", "bg-violet-500", "bg-pink-500", "bg-teal-500", "bg-orange-500", "bg-lime-600"];
-function couleurPod(pod: string) {
-  let h = 0;
-  for (const c of pod) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return COULEURS_POD[h % COULEURS_POD.length];
-}
-
-const estActif = (job: Job) => job.statut === "en_attente" || job.statut === "en_cours";
+type Vue = { page: "chat"; conversation: string | null } | { page: "marque" } | { page: "supervision" };
 
 export default function App() {
+  const [vue, setVue] = useState<Vue>({ page: "chat", conversation: null });
+  const [menuOuvert, setMenuOuvert] = useState(false);
   const client = useQueryClient();
-  const info = useQuery({ queryKey: ["info"], queryFn: api.info });
-  const jobs = useQuery({
-    queryKey: ["jobs"],
-    queryFn: api.jobs,
-    // Interroge l'API toutes les 2 s tant qu'une tâche n'est pas finie.
-    refetchInterval: (requete) => (requete.state.data?.some(estActif) ? 2000 : false),
-  });
-  const rafraichir = () => client.invalidateQueries({ queryKey: ["jobs"] });
 
-  const [sujet, setSujet] = useState("");
-  const [format, setFormat] = useState<Format>("linkedin");
-  const creer = useMutation({
-    mutationFn: () => api.creer(sujet, format),
-    onSuccess: () => {
-      setSujet("");
-      rafraichir();
+  const info = useQuery({ queryKey: ["info"], queryFn: api.info });
+  const conversations = useQuery({
+    queryKey: ["conversations"],
+    queryFn: api.conversations,
+    refetchInterval: (r) => (r.state.data?.some((c) => estActif(c.statut)) ? 2000 : false),
+  });
+  const supprimer = useMutation({
+    mutationFn: api.supprimerConversation,
+    onSuccess: (_, id) => {
+      if (vue.page === "chat" && vue.conversation === id) setVue({ page: "chat", conversation: null });
+      client.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
-  const lot = useMutation({ mutationFn: () => api.lot(20, format), onSuccess: rafraichir });
 
-  const compte = (s: Statut) => jobs.data?.filter((j) => j.statut === s).length ?? 0;
-  const erreur = creer.error ?? lot.error ?? jobs.error;
+  const aller = (v: Vue) => {
+    setVue(v);
+    setMenuOuvert(false);
+  };
+  const conversationActive = vue.page === "chat" ? vue.conversation : null;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-4">
-          <h1 className="text-lg font-semibold">Pilote agence marketing</h1>
-          {info.data && (
-            <p className="text-sm text-slate-500">
-              API servie par <code className="font-mono">{info.data.pod}</code> · génération{" "}
-              {info.data.generateur === "simule" ? "simulée" : info.data.modele}
-            </p>
-          )}
+    <div className="flex h-dvh overflow-hidden">
+      {menuOuvert && <div className="fixed inset-0 z-20 bg-black/20 md:hidden" onClick={() => setMenuOuvert(false)} />}
+      <aside
+        className={`fixed inset-y-0 left-0 z-30 flex w-72 flex-col border-r border-bordure bg-sable transition-transform md:static md:translate-x-0 ${
+          menuOuvert ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <div className="flex items-center gap-2 px-4 py-4">
+          <Logo />
+          <span className="font-semibold tracking-tight">Pilote Agence</span>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-4xl space-y-6 px-4 py-6">
-        <form
-          className="space-y-3 rounded-lg border border-slate-200 bg-white p-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (sujet.trim().length >= 3) creer.mutate();
-          }}
-        >
-          <label className="block text-sm font-medium" htmlFor="sujet">
-            Sujet du contenu
-          </label>
-          <textarea
-            id="sujet"
-            className="w-full rounded-md border border-slate-300 p-2 text-sm"
-            rows={2}
-            placeholder="Le lancement de notre outil de facturation pour les PME"
-            value={sujet}
-            onChange={(e) => setSujet(e.target.value)}
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              className="rounded-md border border-slate-300 p-2 text-sm"
-              value={format}
-              onChange={(e) => setFormat(e.target.value as Format)}
-            >
-              {Object.entries(FORMATS).map(([valeur, libelle]) => (
-                <option key={valeur} value={valeur}>
-                  {libelle}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              disabled={creer.isPending || sujet.trim().length < 3}
-              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
-            >
-              Générer
-            </button>
-            <button
-              type="button"
-              onClick={() => lot.mutate()}
-              disabled={lot.isPending}
-              className="ml-auto rounded-md border border-slate-300 px-4 py-2 text-sm disabled:opacity-40"
-            >
-              Test de charge (20 tâches)
-            </button>
-          </div>
-          {erreur && <p className="text-sm text-red-700">{erreur.message}</p>}
-        </form>
+        <div className="px-3">
+          <button
+            onClick={() => aller({ page: "chat", conversation: null })}
+            className="flex w-full items-center gap-2 rounded-lg border border-bordure bg-white px-3 py-2 text-sm font-medium shadow-sm hover:border-accent"
+          >
+            <span className="text-lg leading-none text-accent">+</span> Nouvelle demande
+          </button>
+        </div>
 
-        <div className="flex flex-wrap gap-2 text-sm">
-          {(Object.keys(STATUTS) as Statut[]).map((s) => (
-            <span key={s} className={`rounded-full px-3 py-1 ${STATUTS[s].classes}`}>
-              {STATUTS[s].libelle} : {compte(s)}
-            </span>
+        <nav className="mt-3 space-y-0.5 px-3 text-sm">
+          <BoutonMenu actif={vue.page === "marque"} onClick={() => aller({ page: "marque" })}>
+            Profil de marque
+          </BoutonMenu>
+          <BoutonMenu actif={vue.page === "supervision"} onClick={() => aller({ page: "supervision" })}>
+            Supervision cloud
+          </BoutonMenu>
+        </nav>
+
+        <p className="mt-5 px-6 text-xs font-medium uppercase tracking-wide text-gris">Conversations</p>
+        <ul className="mt-1 flex-1 space-y-0.5 overflow-y-auto px-3 pb-3 text-sm">
+          {conversations.data?.map((c) => (
+            <li key={c.id} className="group relative">
+              <button
+                onClick={() => aller({ page: "chat", conversation: c.id })}
+                className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 pr-8 text-left ${
+                  conversationActive === c.id ? "bg-white shadow-sm" : "hover:bg-white/60"
+                }`}
+              >
+                <IconeAgent agent={c.agent} petite />
+                <span className="truncate">{c.titre}</span>
+                {estActif(c.statut) && <span className="ml-auto h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" />}
+              </button>
+              <button
+                onClick={() => supprimer.mutate(c.id)}
+                title="Supprimer la conversation"
+                className="absolute top-1/2 right-2 hidden -translate-y-1/2 rounded px-1 text-gris hover:text-red-700 group-hover:block"
+              >
+                ×
+              </button>
+            </li>
           ))}
-        </div>
-
-        <ul className="space-y-3">
-          {jobs.data?.map((job) => <CarteJob key={job.id} job={job} />)}
-          {jobs.data?.length === 0 && <li className="text-sm text-slate-500">Aucune tâche pour l'instant.</li>}
+          {conversations.data?.length === 0 && <li className="px-3 py-2 text-gris">Aucune conversation.</li>}
         </ul>
+
+        {info.data && (
+          <div className="border-t border-bordure px-4 py-3 text-xs text-gris">
+            API : <code className="font-mono">{info.data.pod}</code>
+            <br />
+            Génération : {info.data.generateur === "simule" ? "simulée (gratuite)" : info.data.modele}
+          </div>
+        )}
+      </aside>
+
+      <main className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-2 border-b border-bordure px-4 py-3 md:hidden">
+          <button onClick={() => setMenuOuvert(true)} className="rounded-md px-2 py-1 text-lg" aria-label="Menu">
+            ☰
+          </button>
+          <Logo />
+        </div>
+        {vue.page === "chat" && (
+          <Conversation
+            key={vue.conversation ?? "nouvelle"}
+            conversationId={vue.conversation}
+            onCreee={(id) => setVue({ page: "chat", conversation: id })}
+          />
+        )}
+        {vue.page === "marque" && <ProfilMarque />}
+        {vue.page === "supervision" && <Supervision />}
       </main>
     </div>
   );
 }
 
-function CarteJob({ job }: { job: Job }) {
-  const statut = STATUTS[job.statut];
+function BoutonMenu({ actif, onClick, children }: { actif: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <li className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <p className="font-medium">{job.sujet}</p>
-          <p className="text-xs text-slate-500">
-            {FORMATS[job.format]} · reçue par <code className="font-mono">{job.pod_api}</code>
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {job.tentatives > 1 && (
-            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs text-indigo-800">
-              reprise ×{job.tentatives - 1}
-            </span>
-          )}
-          <span className={`rounded-full px-2 py-0.5 text-xs ${statut.classes}`}>{statut.libelle}</span>
-        </div>
-      </div>
-
-      <ol className="flex flex-wrap gap-2 text-xs">
-        {ETAPES.map((nom) => {
-          const etape = job.etapes.find((e) => e.nom === nom);
-          return (
-            <li
-              key={nom}
-              className={`flex items-center gap-1.5 rounded-md border px-2 py-1 ${
-                etape ? "border-slate-300" : "border-dashed border-slate-200 text-slate-400"
-              }`}
-            >
-              {etape && <span className={`h-2 w-2 rounded-full ${couleurPod(etape.pod)}`} />}
-              {nom}
-              {etape && <code className="font-mono text-slate-500">{etape.pod}</code>}
-            </li>
-          );
-        })}
-      </ol>
-
-      {job.resultat && (
-        <p className="whitespace-pre-wrap rounded-md bg-slate-50 p-3 text-sm">{job.resultat}</p>
-      )}
-      {job.erreur && <p className="text-sm text-red-700">{job.erreur}</p>}
-    </li>
+    <button
+      onClick={onClick}
+      className={`w-full rounded-lg px-3 py-2 text-left ${actif ? "bg-white shadow-sm" : "hover:bg-white/60"}`}
+    >
+      {children}
+    </button>
   );
 }

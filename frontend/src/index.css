@@ -1,1 +1,86 @@
 @import "tailwindcss";
+
+@theme {
+  --color-creme: #fbf8f4;
+  --color-sable: #f3ede4;
+  --color-bordure: #e7dfd3;
+  --color-encre: #1c1917;
+  --color-gris: #78716c;
+  --color-accent: #f2600c;
+  --color-accent-fonce: #c94b05;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+  background: var(--color-creme);
+  color: var(--color-encre);
+}
+
+/* Rendu Markdown des livrables. */
+.markdown {
+  line-height: 1.65;
+  font-size: 0.95rem;
+}
+.markdown > * + * {
+  margin-top: 0.75rem;
+}
+.markdown h1 {
+  font-size: 1.35rem;
+  font-weight: 650;
+}
+.markdown h2 {
+  font-size: 1.1rem;
+  font-weight: 620;
+  margin-top: 1.25rem;
+}
+.markdown h3 {
+  font-weight: 600;
+}
+.markdown ul {
+  list-style: disc;
+  padding-left: 1.4rem;
+}
+.markdown ol {
+  list-style: decimal;
+  padding-left: 1.4rem;
+}
+.markdown a {
+  color: var(--color-accent-fonce);
+  text-decoration: underline;
+}
+.markdown code {
+  background: var(--color-sable);
+  border-radius: 4px;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.85em;
+}
+.markdown pre {
+  background: var(--color-sable);
+  border-radius: 8px;
+  padding: 0.75rem;
+  overflow-x: auto;
+}
+.markdown blockquote {
+  border-left: 3px solid var(--color-accent);
+  padding-left: 0.75rem;
+  color: var(--color-gris);
+}
+.markdown hr {
+  border-color: var(--color-bordure);
+}
+.markdown table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+.markdown th,
+.markdown td {
+  border: 1px solid var(--color-bordure);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+.markdown th {
+  background: var(--color-sable);
+  font-weight: 600;
+}

@@ -6,3 +6,4 @@ asyncpg==0.32.0
 arq==0.28.0
 prometheus_client==0.26.0
 anthropic==2.3.0
+langgraph==1.2.18

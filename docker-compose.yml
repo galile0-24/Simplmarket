@@ -7,6 +7,7 @@ x-backend: &backend
     GENERATEUR: ${GENERATEUR:-simule}
     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     MODELE: ${MODELE:-claude-opus-5-5}
+    JOB_TIMEOUT: ${JOB_TIMEOUT:-600}
   depends_on:
     db:
       condition: service_healthy
