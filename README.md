@@ -144,5 +144,5 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 - `backend/app/generation.py` : appels à Claude (outils serveur, repli en cas de refus) ou simulation
 - `backend/app/db.py` : tables `jobs` et `marque` (l'ancienne table de la v1 est renommée `jobs_v1`)
 - `backend/app/config.py` : variables d'environnement
-- `frontend/src/` : `App.tsx` (barre latérale), `Conversation.tsx` (chat), `ProfilMarque.tsx`, `Supervision.tsx`
+- `frontend/src/` : `App.tsx` (en-tête, onglets, conversations), `Conversation.tsx` (chat), `ProfilMarque.tsx`, `Supervision.tsx`
 - `docker-compose.yml` : les 5 services (db, redis, api, worker ×2, frontend)

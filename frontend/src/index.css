@@ -1,86 +1,155 @@
 @import "tailwindcss";
 
-@theme {
-  --color-creme: #fbf8f4;
-  --color-sable: #f3ede4;
-  --color-bordure: #e7dfd3;
-  --color-encre: #1c1917;
-  --color-gris: #78716c;
-  --color-accent: #f2600c;
-  --color-accent-fonce: #c94b05;
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+/* Palette monochrome, clair et sombre (suit le réglage du système). */
+:root {
+  --fond: #ffffff;
+  --fond-doux: #fafafa;
+  --fond-survol: #f2f2f2;
+  --bordure: #ebebeb;
+  --bordure-forte: #d4d4d4;
+  --texte: #171717;
+  --texte-doux: #666666;
+  --inverse: #ffffff;
+  --succes: #0a8f3c;
+  --attente: #e5a000;
+  --erreur: #e5484d;
+  --info: #006bff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fond: #0a0a0a;
+    --fond-doux: #111111;
+    --fond-survol: #1a1a1a;
+    --bordure: #262626;
+    --bordure-forte: #3a3a3a;
+    --texte: #ededed;
+    --texte-doux: #a1a1a1;
+    --inverse: #0a0a0a;
+    --succes: #3ecf6e;
+    --attente: #f5b83d;
+    --erreur: #ff6369;
+    --info: #47a8ff;
+  }
+}
+
+@theme inline {
+  --color-fond: var(--fond);
+  --color-fond-doux: var(--fond-doux);
+  --color-fond-survol: var(--fond-survol);
+  --color-bordure: var(--bordure);
+  --color-bordure-forte: var(--bordure-forte);
+  --color-texte: var(--texte);
+  --color-doux: var(--texte-doux);
+  --color-inverse: var(--inverse);
+  --color-succes: var(--succes);
+  --color-attente: var(--attente);
+  --color-erreur: var(--erreur);
+  --color-info: var(--info);
+  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
 }
 
 body {
-  background: var(--color-creme);
-  color: var(--color-encre);
+  background: var(--fond);
+  color: var(--texte);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--texte);
+  color: var(--inverse);
 }
 
 /* Rendu Markdown des livrables. */
 .markdown {
-  line-height: 1.65;
-  font-size: 0.95rem;
+  line-height: 1.7;
+  font-size: 0.9375rem;
 }
 .markdown > * + * {
-  margin-top: 0.75rem;
+  margin-top: 0.8rem;
 }
 .markdown h1 {
-  font-size: 1.35rem;
-  font-weight: 650;
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.025em;
 }
 .markdown h2 {
-  font-size: 1.1rem;
-  font-weight: 620;
-  margin-top: 1.25rem;
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.5rem;
 }
 .markdown h3 {
   font-weight: 600;
 }
 .markdown ul {
   list-style: disc;
-  padding-left: 1.4rem;
+  padding-left: 1.25rem;
 }
 .markdown ol {
   list-style: decimal;
-  padding-left: 1.4rem;
+  padding-left: 1.25rem;
+}
+.markdown li::marker {
+  color: var(--texte-doux);
 }
 .markdown a {
-  color: var(--color-accent-fonce);
   text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--bordure-forte);
+}
+.markdown a:hover {
+  text-decoration-color: var(--texte);
 }
 .markdown code {
-  background: var(--color-sable);
+  font-family: var(--font-mono);
+  background: var(--fond-survol);
+  border: 1px solid var(--bordure);
   border-radius: 4px;
-  padding: 0.1rem 0.3rem;
+  padding: 0.05rem 0.3rem;
   font-size: 0.85em;
 }
 .markdown pre {
-  background: var(--color-sable);
+  background: var(--fond-doux);
+  border: 1px solid var(--bordure);
   border-radius: 8px;
-  padding: 0.75rem;
+  padding: 0.85rem;
   overflow-x: auto;
 }
+.markdown pre code {
+  border: 0;
+  background: none;
+  padding: 0;
+}
 .markdown blockquote {
-  border-left: 3px solid var(--color-accent);
-  padding-left: 0.75rem;
-  color: var(--color-gris);
+  border-left: 2px solid var(--bordure-forte);
+  padding-left: 0.85rem;
+  color: var(--texte-doux);
 }
 .markdown hr {
-  border-color: var(--color-bordure);
+  border-color: var(--bordure);
 }
 .markdown table {
   display: block;
   overflow-x: auto;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--bordure);
+  border-radius: 8px;
   font-size: 0.875rem;
 }
 .markdown th,
 .markdown td {
-  border: 1px solid var(--color-bordure);
-  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--bordure);
+  padding: 0.5rem 0.75rem;
   text-align: left;
 }
+.markdown tr:last-child td {
+  border-bottom: 0;
+}
 .markdown th {
-  background: var(--color-sable);
-  font-weight: 600;
+  background: var(--fond-doux);
+  font-weight: 500;
+  color: var(--texte-doux);
 }

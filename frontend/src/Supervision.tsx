@@ -1,13 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, estActif, type Job, type Statut } from "./api";
-import { IconeAgent, NOMS_AGENTS, couleurPod } from "./ui";
-
-const STATUTS: Record<Statut, { libelle: string; classes: string }> = {
-  en_attente: { libelle: "En attente", classes: "bg-stone-100 text-stone-700" },
-  en_cours: { libelle: "En cours", classes: "bg-amber-100 text-amber-800" },
-  termine: { libelle: "Terminé", classes: "bg-emerald-100 text-emerald-800" },
-  echec: { libelle: "Échec", classes: "bg-red-100 text-red-800" },
-};
+import { COURTS_AGENTS, PastilleStatut, boutonPrincipal, couleurPod, duree, ilYA } from "./ui";
 
 /** Vue de démo pour l'équipe cloud : quel pod a traité quelle étape, reprises après panne, test de charge. */
 export default function Supervision() {
@@ -15,47 +8,54 @@ export default function Supervision() {
   const jobs = useQuery({
     queryKey: ["jobs"],
     queryFn: api.jobs,
-    refetchInterval: (r) => (r.state.data?.some((j) => estActif(j.statut)) ? 2000 : false),
+    refetchInterval: (r) => (r.state.data?.some((j) => estActif(j.statut)) ? 2000 : 10000),
   });
   const lot = useMutation({
     mutationFn: () => api.lot(20),
     onSuccess: () => client.invalidateQueries({ queryKey: ["jobs"] }),
   });
-  const compte = (s: Statut) => jobs.data?.filter((j) => j.statut === s).length ?? 0;
+  const compte = (...s: Statut[]) => jobs.data?.filter((j) => s.includes(j.statut)).length ?? 0;
   const pods = new Set(jobs.data?.flatMap((j) => j.etapes.map((e) => e.pod)));
+  const erreur = lot.error ?? jobs.error;
+
+  const indicateurs = [
+    { libelle: "En file ou en cours", valeur: compte("en_attente", "en_cours") },
+    { libelle: "Prêtes", valeur: compte("termine") },
+    { libelle: "Erreurs", valeur: compte("echec") },
+    { libelle: "Pods workers actifs", valeur: pods.size },
+  ];
 
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-4xl space-y-6 px-4 py-10">
-        <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="flex-1 overflow-y-auto bg-fond-doux">
+      <div className="mx-auto max-w-5xl space-y-6 px-4 py-10">
+        <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Supervision cloud</h1>
-            <p className="mt-1 text-sm text-gris">
-              Les 50 dernières tâches, et le pod worker qui a exécuté chaque étape du graphe.
-            </p>
+            <h1 className="text-3xl font-semibold tracking-tighter">Supervision</h1>
+            <p className="mt-2 text-doux">Les 50 dernières tâches et le pod qui a exécuté chaque étape du graphe.</p>
           </div>
-          <button
-            onClick={() => lot.mutate()}
-            disabled={lot.isPending}
-            className="rounded-lg bg-encre px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
-          >
-            Test de charge (20 tâches)
+          <button onClick={() => lot.mutate()} disabled={lot.isPending} className={boutonPrincipal}>
+            Test de charge · 20 tâches
           </button>
         </div>
-        {(lot.error ?? jobs.error) && <p className="text-sm text-red-700">{(lot.error ?? jobs.error)?.message}</p>}
+        {erreur && <p className="text-sm text-erreur">{erreur.message}</p>}
 
-        <div className="flex flex-wrap gap-2 text-sm">
-          {(Object.keys(STATUTS) as Statut[]).map((s) => (
-            <span key={s} className={`rounded-full px-3 py-1 ${STATUTS[s].classes}`}>
-              {STATUTS[s].libelle} : {compte(s)}
-            </span>
+        <div className="grid grid-cols-2 overflow-hidden rounded-lg border border-bordure bg-fond sm:grid-cols-4">
+          {indicateurs.map((i, n) => (
+            <div
+              key={i.libelle}
+              className={`p-4 ${n % 2 ? "border-l" : ""} ${n >= 2 ? "border-t sm:border-t-0" : ""} ${
+                n === 2 ? "sm:border-l" : ""
+              } border-bordure`}
+            >
+              <p className="text-[13px] text-doux">{i.libelle}</p>
+              <p className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">{i.valeur}</p>
+            </div>
           ))}
-          <span className="rounded-full bg-white px-3 py-1 ring-1 ring-bordure">Pods workers vus : {pods.size}</span>
         </div>
 
-        <ul className="space-y-2">
+        <ul className="divide-y divide-bordure overflow-hidden rounded-lg border border-bordure bg-fond">
           {jobs.data?.map((job) => <Ligne key={job.id} job={job} />)}
-          {jobs.data?.length === 0 && <li className="text-sm text-gris">Aucune tâche pour l'instant.</li>}
+          {jobs.data?.length === 0 && <li className="p-6 text-center text-sm text-doux">Aucune tâche pour l'instant.</li>}
         </ul>
       </div>
     </div>
@@ -63,30 +63,33 @@ export default function Supervision() {
 }
 
 function Ligne({ job }: { job: Job }) {
-  const statut = STATUTS[job.statut];
+  const fin = job.etapes.at(-1);
   return (
-    <li className="space-y-2 rounded-xl border border-bordure bg-white p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <IconeAgent agent={job.agent} petite />
-        <p className="min-w-0 flex-1 truncate text-sm font-medium">{job.demande}</p>
-        {job.tentatives > 1 && (
-          <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs text-indigo-800">reprise ×{job.tentatives - 1}</span>
-        )}
-        <span className={`rounded-full px-2 py-0.5 text-xs ${statut.classes}`}>{statut.libelle}</span>
+    <li className="grid gap-x-6 gap-y-2 px-4 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_110px_minmax(0,1.2fr)_110px] sm:items-center">
+      <div className="min-w-0">
+        <p className="truncate font-medium">{job.demande}</p>
+        <p className="mt-0.5 text-[13px] text-doux">
+          {COURTS_AGENTS[job.agent]}
+          {job.tentatives > 1 && <span> · reprise ×{job.tentatives - 1}</span>}
+        </p>
       </div>
-      <ol className="flex flex-wrap gap-1.5 text-xs">
-        <li className="rounded-md border border-bordure px-2 py-0.5 text-gris">
-          API <code className="font-mono">{job.pod_api}</code>
-        </li>
+      <div>
+        <PastilleStatut statut={job.statut} />
+        {fin && job.etapes[0] && (
+          <p className="mt-0.5 font-mono text-xs text-doux">{duree(job.etapes[0].debut, fin.fin)}</p>
+        )}
+      </div>
+      <div className="flex min-w-0 flex-wrap gap-1.5 font-mono text-xs text-doux">
+        <span className="rounded border border-bordure px-1.5 py-0.5">api {job.pod_api}</span>
         {job.etapes.map((e) => (
-          <li key={e.nom} className="flex items-center gap-1.5 rounded-md border border-bordure px-2 py-0.5">
-            <span className={`h-2 w-2 rounded-full ${couleurPod(e.pod)}`} />
-            {e.nom === "superviseur" || e.nom === "relecture" ? e.nom : NOMS_AGENTS[job.agent]}
-            <code className="font-mono text-gris">{e.pod}</code>
-          </li>
+          <span key={e.nom} title={e.nom} className="flex items-center gap-1.5 rounded border border-bordure px-1.5 py-0.5">
+            <span className={`h-1.5 w-1.5 rounded-full ${couleurPod(e.pod)}`} />
+            {e.pod}
+          </span>
         ))}
-      </ol>
-      {job.erreur && <p className="text-xs text-red-700">{job.erreur}</p>}
+      </div>
+      <p className="text-[13px] text-doux sm:text-right">{ilYA(job.cree_le)}</p>
+      {job.erreur && <p className="text-xs text-erreur sm:col-span-4">{job.erreur}</p>}
     </li>
   );
 }
