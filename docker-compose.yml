@@ -1,0 +1,57 @@
+# Les 5 services du pilote. Lancer : docker compose up --build -d
+x-backend: &backend
+  build: ./backend
+  environment:
+    DATABASE_URL: postgresql+asyncpg://agence:agence@db:5432/agence
+    REDIS_URL: redis://redis:6379/0
+    GENERATEUR: ${GENERATEUR:-simule}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    MODELE: ${MODELE:-claude-opus-5-5}
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agence
+      POSTGRES_PASSWORD: agence
+      POSTGRES_DB: agence
+    volumes:
+      - donnees-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agence"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  api:
+    <<: *backend
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *backend
+    command: ["arq", "app.worker.WorkerSettings"]
+    # Deux workers pour voir les tâches se répartir (et en tuer un pendant la démo).
+    deploy:
+      replicas: 2
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+volumes:
+  donnees-db:
