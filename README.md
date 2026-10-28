@@ -1,25 +1,26 @@
-# Pilote agence marketing
+# Simplmarket
 
-Projet du cours de cloud computing : une agence marketing IA multi-agents, inspirée de
-[Siesta AI Marketing](https://siesta.ai/solutions/marketing), pensée pour Kubernetes (AKS).
+Une agence marketing animée par des agents IA. On écrit une demande dans une interface de chat
+(« rédige la newsletter de novembre », « audite notre site », « prépare une campagne Google Ads »…)
+et l'agence renvoie un livrable prêt à l'emploi.
 
-L'utilisateur discute avec l'agence dans une interface de chat. Chaque demande passe par un graphe
-**LangGraph** exécuté par les workers :
+Chaque demande suit le même chemin :
 
 ```
 superviseur ──> un des 6 agents ──> relecture
                 ├─ Contenu       articles, newsletters, posts
-                ├─ SEO           audit d'URL (lecture web), mots-clés, correctifs
+                ├─ SEO           audit d'une URL, mots-clés, correctifs
                 ├─ Publicité     campagnes Google / Meta / LinkedIn Ads
-                ├─ Veille marché concurrents, tendances (recherche web, sources citées)
+                ├─ Veille marché concurrents, tendances, avec sources
                 ├─ Réseaux       calendrier éditorial, posts par plateforme
                 └─ Reporting     synthèse de KPI à partir de chiffres collés
 ```
 
-Le superviseur choisit l'agent (ou l'utilisateur l'impose). Les agents utilisent le **profil de marque**
-comme contexte et l'historique de la conversation pour les demandes de suivi. Le livrable peut ensuite
-être **approuvé** par un humain. Les agents SEO et Veille utilisent les outils serveur de Claude
-(`web_search`, `web_fetch`) : aucun connecteur externe à configurer.
+- Le **superviseur** choisit l'agent adapté (on peut aussi l'imposer).
+- L'**agent** produit le livrable ; les agents SEO et Veille font de vraies recherches sur le web.
+- La **relecture** vérifie et améliore le livrable avant de le rendre.
+- Le **profil de marque** (nom, cible, ton, concurrents) sert de contexte à tous les agents.
+- On peut poursuivre une conversation (« ajoute une version Instagram ») et **approuver** un livrable.
 
 ```
 navigateur ──> frontend (nginx) ──/api──> api (FastAPI) ──> PostgreSQL (tâches, étapes, marque)
@@ -27,8 +28,8 @@ navigateur ──> frontend (nginx) ──/api──> api (FastAPI) ──> Post
                                               └──> Redis (file ARQ) ──> worker ×N (LangGraph) ──> API Claude
 ```
 
-Par défaut la génération est **simulée** (gratuite, livrables types) : idéal pour les tests de charge.
-Avec `GENERATEUR=claude`, chaque agent appelle réellement Claude.
+Par défaut la génération est **simulée** (gratuite, livrables types), pratique pour développer et pour
+les tests de charge. Avec `GENERATEUR=claude`, chaque agent appelle réellement Claude.
 
 ## Lancer en local
 
@@ -54,6 +55,48 @@ python -m venv .venv && .venv/Scripts/pip install -r requirements.txt
 .venv/Scripts/arq app.worker.WorkerSettings                # terminal 2
 cd ../frontend && npm install && npm run dev               # terminal 3 : http://localhost:5173
 ```
+
+## Répartition du travail cloud
+
+L'application est terminée côté code : il reste à la déployer et à l'exploiter sur Azure.
+Les informations nécessaires (images, variables, sondes, métriques) sont dans les sections suivantes.
+
+### Mehdi : déploiement sur AKS
+
+1. Créer le registre **ACR** et y pousser les deux images (`backend`, `frontend`) avec un tag par version.
+2. Créer le cluster **AKS** et le relier à l'ACR.
+3. Fournir **PostgreSQL** (Azure Database for PostgreSQL, serveur flexible) et **Redis**
+   (Azure Cache for Redis, ou un Deployment Redis dans le cluster).
+4. Écrire les manifestes Kubernetes :
+   - Deployment + Service `api` (2 réplicas, sondes `/health` et `/ready`) ;
+   - Deployment `worker` (même image, commande `arq app.worker.WorkerSettings`) ;
+   - Deployment + Service `frontend` (variable `API_URL` vers le Service `api`) ;
+   - Ingress exposant le frontend ;
+   - ConfigMap pour les variables, Secret (ou Key Vault) pour `ANTHROPIC_API_KEY` et le mot de passe PostgreSQL ;
+   - `requests` / `limits` CPU et mémoire sur chaque conteneur.
+5. Vérifier en mode simulé que l'interface fonctionne de bout en bout, puis passer `GENERATEUR=claude`.
+
+**Livrable** : l'application accessible par une URL publique, et les manifestes dans `k8s/`.
+
+### Mokhmad : mise à l'échelle, supervision et automatisation
+
+1. Installer **KEDA** et créer le ScaledObject des workers sur la requête PostgreSQL
+   (voir « Mise à l'échelle des workers »), avec un minimum de 1 et un maximum de 10 workers.
+   Ajouter un HPA sur le CPU pour l'`api`.
+2. Installer **Prometheus + Grafana**, collecter `/metrics` (api) et `:9100/metrics` (worker),
+   et construire un tableau de bord : tâches en file, tâches finies par agent, durée des étapes, reprises.
+3. Écrire le pipeline **GitHub Actions** : à chaque push sur `main`, construire les images,
+   les pousser dans l'ACR et mettre à jour les Deployments.
+4. Préparer la **démo** (voir « Scénario de démo ») : test de charge, montée en charge des workers,
+   suppression d'un pod pendant le traitement.
+
+**Livrable** : workers qui s'adaptent à la charge, tableau de bord Grafana, déploiement automatique.
+
+### Ordre de travail
+
+Mehdi commence par l'ACR et le cluster ; Mokhmad prépare en parallèle le pipeline GitHub Actions et le
+tableau de bord en local (`docker compose`, métriques sur `localhost:8000/metrics`). Dès que l'application
+tourne sur AKS, Mokhmad y installe KEDA, Prometheus et Grafana.
 
 ## Contrat avec l'équipe cloud
 
@@ -127,10 +170,11 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 
 ## Scénario de démo
 
-1. Page **Supervision cloud**, cliquer sur **Test de charge (20 tâches)** (réparties sur les 6 agents) : les pastilles de couleur montrent quel pod a fait chaque étape.
-2. Pendant le traitement : `kubectl delete pod <un-worker>` (ou `docker compose kill` sur un worker en local).
-   (`docker compose stop` en local : un `docker kill` simule un nœud perdu et ne reprend qu'après `JOB_TIMEOUT`,
-   mettre `JOB_TIMEOUT=60` en mode simulé pour cette démo.)
+1. Onglet **Supervision**, cliquer sur **Test de charge · 20 tâches** (réparties sur les 6 agents) :
+   chaque ligne montre le pod qui a fait chaque étape.
+2. Pendant le traitement : `kubectl delete pod <un-worker>` (en local : `docker stop pilote-agence-worker-1`).
+   Un arrêt brutal (`docker kill`, nœud perdu) ne reprend qu'après `JOB_TIMEOUT` :
+   mettre `JOB_TIMEOUT=60` en mode simulé pour le montrer.
    Les tâches touchées affichent « reprise ×1 » : leurs premières étapes portent le nom du pod supprimé,
    les suivantes celui du pod qui a pris le relais.
 3. Avec KEDA, le nombre de workers monte pendant le test de charge puis redescend.
