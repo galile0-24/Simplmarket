@@ -47,8 +47,42 @@ attendre_fin() {  # attend que toutes les tâches de charge soient terminées
   done
   return 1
 }
+code_site() { curl -s --ssl-no-revoke -m 5 -o /dev/null -w "%{http_code}" -u "$AUTH" "$URL/api/agents" || true; }
 disponibilite() {  # une requête par seconde, résumé des codes HTTP
-  for _ in $(seq 1 "$1"); do curl -s --ssl-no-revoke -m 5 -o /dev/null -w "%{http_code}\n" -u "$AUTH" "$URL/api/agents" || true; sleep 1; done | sort | uniq -c | tr '\n' ' '; echo
+  for _ in $(seq 1 "$1"); do code_site; echo; sleep 1; done | sort | uniq -c | tr '\n' ' '; echo
+}
+coupure_pendant() {  # mesure la coupure du site tant que le processus $1 tourne, puis jusqu'au retour du site (15 min au plus)
+  local coupure=0 debut limite=$(( $(date +%s) + 900 ))
+  while [ "$(date +%s)" -lt "$limite" ]; do
+    debut=$(date +%s)
+    if [ "$(code_site)" = 200 ]; then
+      kill -0 "$1" 2>/dev/null || break
+      sleep 2
+    else
+      sleep 2
+      coupure=$(( coupure + $(date +%s) - debut ))
+    fi
+  done
+  echo "  $(date +%T) site indisponible pendant environ $coupure s au total"
+}
+pod_occupe() {  # attend qu'une tâche ait commencé, et donne le pod qui la traite : tuer un pod inactif ne prouverait rien
+  local p
+  for _ in $(seq 1 30); do
+    p=$(api "/jobs?limite=200" | python -c "
+import json, sys
+for t in json.load(sys.stdin):
+    if t['origine'] == 'charge' and t['statut'] == 'en_cours' and t['etapes']:
+        print(t['etapes'][-1]['pod']); break")
+    [ -n "$p" ] && { echo "$p"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+nombre_noeuds() { kubectl get nodes --no-headers | wc -l; }
+attendre_un_noeud() {  # un scénario précédent peut avoir laissé un 2e nœud : on part de 1 pour que la mesure ait un sens
+  for _ in $(seq 1 45); do [ "$(nombre_noeuds)" -le 1 ] && break; sleep 20; done
+  [ "$(nombre_noeuds)" -le 1 ] || { echo "  toujours $(nombre_noeuds) nœuds après 15 min : mesure annulée" >&2; return 1; }
+  echo "  $(date +%T) départ : 1 nœud"
 }
 
 case "${1:-etat}" in
@@ -75,19 +109,23 @@ case "${1:-etat}" in
   worker)
     # Arrêt propre (SIGTERM) : ARQ remet la tâche en file, un autre worker reprend à la dernière étape enregistrée.
     titre "Worker supprimé pendant le traitement"
-    simule; creer_taches 20; sleep 12
-    P=$(kubectl -n "$NS" get pod -l app=worker -o jsonpath='{.items[0].metadata.name}')
-    echo "  suppression de $P"; kubectl -n "$NS" delete pod "$P" --wait=false >/dev/null
+    simule; creer_taches 20
+    P=$(pod_occupe)
+    echo "  $(date +%T) suppression de $P, qui traite des tâches"; kubectl -n "$NS" delete pod "$P" --wait=false >/dev/null
     attendre_fin; reel ;;
 
   worker-brutal)
-    # Arrêt brutal, comme un nœud perdu : la tâche n'est reprise qu'après JOB_TIMEOUT + 10 s.
+    # Vrai crash : dépasser la limite mémoire fait envoyer SIGKILL par le noyau, sans aucun arrêt propre.
+    # ARQ ne redonne alors la tâche qu'après JOB_TIMEOUT + 10 s.
     titre "Worker tué brutalement (reprise après 70 s avec JOB_TIMEOUT=60)"
     kubectl -n "$NS" set env deploy/worker GENERATEUR=simule JOB_TIMEOUT=60 >/dev/null
     kubectl -n "$NS" rollout status deploy/worker --timeout=240s >/dev/null
-    creer_taches 10; sleep 8
-    P=$(kubectl -n "$NS" get pod -l app=worker -o jsonpath='{.items[0].metadata.name}')
-    echo "  arrêt brutal de $P"; kubectl -n "$NS" delete pod "$P" --grace-period=0 --force >/dev/null 2>&1
+    creer_taches 10
+    P=$(pod_occupe)
+    echo "  $(date +%T) crash mémoire de $P, qui traite des tâches"
+    kubectl -n "$NS" exec "$P" -- python -c "b'x' * 2**31" >/dev/null 2>&1 || true
+    sleep 3
+    echo "  arrêt constaté : $(kubectl -n "$NS" get pod "$P" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}')"
     attendre_fin
     kubectl -n "$NS" set env deploy/worker GENERATEUR- JOB_TIMEOUT- >/dev/null
     kubectl -n "$NS" rollout status deploy/worker --timeout=240s >/dev/null ;;
@@ -114,17 +152,18 @@ case "${1:-etat}" in
     disponibilite 15 ;;
 
   noeud)
-    # Panne d'un nœud, simulée par un vidage : les pods partent ailleurs en respectant les PDB,
-    # et l'autoscaler crée un nœud s'il n'y a plus de place.
-    N=$(kubectl -n "$NS" get pod -l app=api -o jsonpath='{.items[0].spec.nodeName}')
-    titre "Vidage du nœud $N"
-    kubectl cordon "$N"
-    kubectl drain "$N" --ignore-daemonsets --delete-emptydir-data --timeout=600s &
+    # Perte de l'unique nœud, simulée par un vidage : l'autoscaler crée un nœud, les pods y partent en respectant les PDB.
+    # Traefik (1 réplica) attend ce nœud : la coupure mesurée ici est le prix d'un seul nœud hors pics.
+    titre "Vidage de l'unique nœud"
+    attendre_un_noeud
+    N=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
+    kubectl cordon "$N" >/dev/null
+    kubectl drain "$N" --ignore-daemonsets --delete-emptydir-data --timeout=600s >/dev/null 2>&1 &
     VIDAGE=$!
-    # Disponibilité mesurée pendant tout le vidage, puis 30 s après, par tranches de 30 s.
-    while kill -0 "$VIDAGE" 2>/dev/null; do echo "  $(date +%T) $(disponibilite 30)"; done
+    echo "  $(date +%T) vidage lancé"
+    coupure_pendant "$VIDAGE"
     wait "$VIDAGE" || echo "  le vidage n'a pas fini dans le délai"
-    echo "  $(date +%T) $(disponibilite 30)"
+    disponibilite 10
     kubectl get nodes
     kubectl -n "$NS" get pods -o wide
     kubectl uncordon "$N" ;;
@@ -132,16 +171,20 @@ case "${1:-etat}" in
   ajout-noeud)
     # Une réservation trop grosse pour le nœud : l'autoscaler ajoute un 2e nœud, puis le rend 5 min après.
     titre "Élasticité des nœuds"
+    attendre_un_noeud
     kubectl -n default create deployment reservation --image=registry.k8s.io/pause:3.10 >/dev/null
     kubectl -n default set resources deployment reservation --requests=cpu=1500m >/dev/null
     for _ in $(seq 1 24); do
-      n=$(kubectl get nodes --no-headers | wc -l); echo "  $(date +%T) nœuds : $n"
+      n=$(nombre_noeuds); echo "  $(date +%T) nœuds : $n"
       [ "$n" -ge 2 ] && break; sleep 20
     done
     kubectl -n default delete deployment reservation >/dev/null
     echo "  réservation retirée, retour à 1 nœud attendu sous ~10 min"
+    echecs=0
     for _ in $(seq 1 45); do
-      n=$(kubectl get nodes --no-headers | wc -l); [ "$n" -le 1 ] && { echo "  $(date +%T) retour à 1 nœud"; break; }; sleep 20
+      [ "$(nombre_noeuds)" -le 1 ] && { echo "  $(date +%T) retour à 1 nœud, $echecs échec(s) du site pendant l'attente"; break; }
+      [ "$(code_site)" = 200 ] || echecs=$((echecs + 1))
+      sleep 20
     done ;;
 
   base)
