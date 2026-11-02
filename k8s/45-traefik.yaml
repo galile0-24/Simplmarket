@@ -76,12 +76,21 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: traefik
           image: traefik:v3.3.5
           args:
+            # HTTP (80) redirige tout vers HTTPS (443), sauf la sonde /ping du load balancer.
             - --entrypoints.web.address=:8000
+            - --entrypoints.web.http.redirections.entrypoint.to=:443
+            - --entrypoints.web.http.redirections.entrypoint.scheme=https
+            - --entrypoints.websecure.address=:8443
+            - --entrypoints.websecure.http.tls.certresolver=letsencrypt
+            # Certificat gratuit Let's Encrypt, gardé sur disque pour ne pas le redemander à chaque redémarrage.
+            - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+            - --certificatesresolvers.letsencrypt.acme.storage=/data/acme.json
             - --providers.kubernetesingress=true
             - --providers.kubernetesingress.ingressclass=traefik
             - --providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik
@@ -92,6 +101,10 @@ spec:
           ports:
             - name: web
               containerPort: 8000
+            - name: websecure
+              containerPort: 8443
+          volumeMounts:
+            - { name: acme, mountPath: /data }
           readinessProbe:
             httpGet: { path: /ping, port: web }
             periodSeconds: 5
@@ -105,6 +118,21 @@ spec:
           resources:
             requests: { cpu: 50m, memory: 64Mi }
             limits: { cpu: 500m, memory: 256Mi }
+      volumes:
+        - name: acme
+          persistentVolumeClaim:
+            claimName: traefik-acme
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: traefik-acme
+  namespace: traefik
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: simplmarket-ssd-zrs
+  resources:
+    requests: { storage: 4Gi }
 ---
 apiVersion: v1
 kind: Service
@@ -112,10 +140,14 @@ metadata:
   name: traefik
   namespace: traefik
   annotations:
-    # Nom DNS gratuit : http://<label>.<région>.cloudapp.azure.com
+    # Nom DNS gratuit : https://<label>.<région>.cloudapp.azure.com
     service.beta.kubernetes.io/azure-dns-label-name: __DNS_LABEL__
     # Sonde de santé HTTP du load balancer (cours 4) : un nœud dont Traefik ne répond plus sort du trafic.
-    service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path: /ping
+    service.beta.kubernetes.io/port_80_health-probe_protocol: http
+    service.beta.kubernetes.io/port_80_health-probe_request-path: /ping
+    service.beta.kubernetes.io/port_443_health-probe_protocol: http
+    service.beta.kubernetes.io/port_443_health-probe_request-path: /ping
+    service.beta.kubernetes.io/port_443_health-probe_port: "80"
 spec:
   type: LoadBalancer
   selector: { app: traefik }
@@ -123,3 +155,6 @@ spec:
     - name: web
       port: 80
       targetPort: web
+    - name: websecure
+      port: 443
+      targetPort: websecure

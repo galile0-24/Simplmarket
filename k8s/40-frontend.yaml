@@ -21,15 +21,25 @@ spec:
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: ScheduleAnyway
           labelSelector: { matchLabels: { app: frontend } }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: frontend
           image: __ACR__/simplmarket-frontend:__TAG__
           ports:
             - name: http
-              containerPort: 80
+              containerPort: 8080
           env:
             - name: API_URL
               value: http://api:8000
+            - name: AUTH_BASIC
+              value: Simplmarket
+            - name: AUTH_FILE
+              value: /etc/nginx/auth/SITE-HTPASSWD
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 10
@@ -38,9 +48,26 @@ spec:
             periodSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           resources:
             requests: { cpu: 10m, memory: 24Mi }
-            limits: { cpu: 200m, memory: 128Mi }
+            # La vérification du mot de passe (bcrypt) demande du CPU à chaque requête.
+            limits: { cpu: 500m, memory: 128Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: conf, mountPath: /etc/nginx/conf.d }
+            - { name: auth, mountPath: /etc/nginx/auth, readOnly: true }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: conf
+          emptyDir: {}
+        - name: auth
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes: { secretProviderClass: frontend-keyvault }
 ---
 apiVersion: v1
 kind: Service

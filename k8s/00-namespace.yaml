@@ -3,6 +3,5 @@ kind: Namespace
 metadata:
   name: simplmarket
   labels:
-    # Pod Security Admission : refuse les pods privilégiés, signale ce qui n'est pas au niveau « restricted ».
-    pod-security.kubernetes.io/enforce: baseline
-    pod-security.kubernetes.io/warn: restricted
+    # Pod Security Admission : niveau le plus strict, un pod root ou privilégié est refusé.
+    pod-security.kubernetes.io/enforce: restricted
