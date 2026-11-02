@@ -56,6 +56,9 @@ resource "azurerm_kubernetes_cluster" "principal" {
   auto_scaler_profile {
     scale_down_unneeded        = "5m"
     scale_down_delay_after_add = "5m"
+    # Sinon un seul pod système ou un emptyDir suffit à garder le 2e nœud allumé, et donc à doubler le prix de la VM.
+    skip_nodes_with_system_pods   = false
+    skip_nodes_with_local_storage = false
   }
 
   workload_autoscaler_profile {
