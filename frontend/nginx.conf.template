@@ -33,6 +33,8 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         # Le mot de passe du site s'arrête ici : l'API n'en a pas besoin.
         proxy_set_header Authorization "";
+        # Sans pod d'API prêt (base coupée, par exemple), une erreur rapide plutôt qu'une page qui reste bloquée.
+        proxy_connect_timeout 3s;
         proxy_read_timeout 120s;
         include /etc/nginx/securite.conf;
     }
