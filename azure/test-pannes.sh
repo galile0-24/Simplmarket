@@ -1,12 +1,27 @@
 #!/usr/bin/env bash
 # Démo de résilience et d'élasticité, scénario par scénario, utilisable en soutenance.
-#   bash azure/test-pannes.sh etat | charge | worker | worker-brutal | redis | api | noeud | ajout-noeud | base | maj-ratee
+#   bash azure/test-pannes.sh etat | charge | worker | worker-brutal | redis | api | noeud | ajout-noeud | base | maj-ratee | retablir
 # Suivre en parallèle dans un autre terminal : kubectl -n simplmarket get pods -o wide -w
 # Les scénarios qui créent des tâches passent le worker en simulé : aucun appel au modèle, aucun quota consommé.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 # Ici, aucun identifiant Azure à protéger, et curl a besoin que /dev/null soit converti sous Git Bash.
 unset MSYS_NO_PATHCONV
+
+# L'API Kubernetes n'accepte qu'une adresse IP : après un changement de réseau, deploy.sh met l'autorisation à jour.
+kubectl version --request-timeout=20s >/dev/null 2>&1 || { echo "Cluster injoignable : si le réseau a changé, relancer azure/deploy.sh" >&2; exit 1; }
+
+# Un scénario interrompu ne doit rien laisser derrière lui : un worker resté en simulé produirait de faux livrables.
+retablir() {
+  kubectl -n "$NS" annotate scaledobject worker autoscaling.keda.sh/paused-replicas- >/dev/null 2>&1 || true
+  kubectl -n "$NS" set env deploy/worker GENERATEUR- JOB_TIMEOUT- >/dev/null 2>&1 || true
+  kubectl -n default delete deployment reservation --ignore-not-found >/dev/null 2>&1 || true
+  for n in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do kubectl uncordon "$n" >/dev/null 2>&1 || true; done
+  if [ -n "${BASE_ARRETEE:-}" ]; then
+    MSYS_NO_PATHCONV=1 az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none 2>/dev/null || true
+  fi
+}
+[ "${1:-etat}" = etat ] || trap retablir EXIT
 
 URL=$(sortie url_site)
 AUTH="$(sortie identifiant_site):$(sortie mot_de_passe_site)"
@@ -33,7 +48,7 @@ attendre_fin() {  # attend que toutes les tâches de charge soient terminées
   return 1
 }
 disponibilite() {  # une requête par seconde, résumé des codes HTTP
-  for _ in $(seq 1 "$1"); do curl -s --ssl-no-revoke -m 5 -o /dev/null -w "%{http_code}\n" -u "$AUTH" "$URL/api/agents" || echo 000; sleep 1; done | sort | uniq -c | tr '\n' ' '; echo
+  for _ in $(seq 1 "$1"); do curl -s --ssl-no-revoke -m 5 -o /dev/null -w "%{http_code}\n" -u "$AUTH" "$URL/api/agents" || true; sleep 1; done | sort | uniq -c | tr '\n' ' '; echo
 }
 
 case "${1:-etat}" in
@@ -42,14 +57,20 @@ case "${1:-etat}" in
     kubectl -n "$NS" get hpa,scaledobject
     kubectl -n "$NS" get pods -o wide
     kubectl get nodes -L topology.kubernetes.io/zone
+    echo "Générateur du worker : $(kubectl -n "$NS" exec deploy/worker -- printenv GENERATEUR)"
     disponibilite 3 ;;
 
   charge)
-    # 60 tâches : KEDA voit la file grandir et monte jusqu'à 6 workers. 2 minutes après la fin, tout redescend.
+    # 60 tâches : KEDA voit la file grandir et monte jusqu'à 6 workers, puis redescend une fois la file vide.
     titre "Élasticité : 60 tâches"
     simule; creer_taches 60
     for _ in $(seq 1 6); do sleep 10; echo "  $(date +%T) workers : $(kubectl -n "$NS" get deploy worker -o jsonpath='{.status.readyReplicas}')  $(bilan)"; done
-    attendre_fin; reel ;;
+    attendre_fin; reel
+    echo "  $(date +%T) file vide, attente du retour à 1 worker"
+    for _ in $(seq 1 60); do
+      n=$(kubectl -n "$NS" get deploy worker -o jsonpath='{.spec.replicas}')
+      [ "$n" -le 1 ] && { echo "  $(date +%T) retour à 1 worker"; break; }; sleep 10
+    done ;;
 
   worker)
     # Arrêt propre (SIGTERM) : ARQ remet la tâche en file, un autre worker reprend à la dernière étape enregistrée.
@@ -99,8 +120,11 @@ case "${1:-etat}" in
     titre "Vidage du nœud $N"
     kubectl cordon "$N"
     kubectl drain "$N" --ignore-daemonsets --delete-emptydir-data --timeout=600s &
-    disponibilite 30
-    wait
+    VIDAGE=$!
+    # Disponibilité mesurée pendant tout le vidage, puis 30 s après, par tranches de 30 s.
+    while kill -0 "$VIDAGE" 2>/dev/null; do echo "  $(date +%T) $(disponibilite 30)"; done
+    wait "$VIDAGE" || echo "  le vidage n'a pas fini dans le délai"
+    echo "  $(date +%T) $(disponibilite 30)"
     kubectl get nodes
     kubectl -n "$NS" get pods -o wide
     kubectl uncordon "$N" ;;
@@ -123,10 +147,11 @@ case "${1:-etat}" in
   base)
     # Base injoignable : l'api sort de l'équilibrage (503) sans être tuée, puis revient toute seule.
     titre "PostgreSQL arrêté puis relancé (~10 min)"
-    export MSYS_NO_PATHCONV=1
-    az postgres flexible-server stop -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
+    BASE_ARRETEE=1
+    MSYS_NO_PATHCONV=1 az postgres flexible-server stop -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
     sleep 30; kubectl -n "$NS" get pods -l app=api; disponibilite 5
-    az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
+    MSYS_NO_PATHCONV=1 az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
+    BASE_ARRETEE=""
     kubectl -n "$NS" rollout status deploy/api --timeout=300s
     sleep 30; kubectl -n "$NS" get pods -l app=api; disponibilite 5 ;;
 
@@ -139,6 +164,11 @@ case "${1:-etat}" in
     kubectl -n "$NS" rollout undo deploy/api >/dev/null
     kubectl -n "$NS" rollout status deploy/api --timeout=240s
     disponibilite 3 ;;
+
+  retablir)
+    # Remet le cluster en état normal après une interruption (réseau coupé, PC en veille) : le travail est fait à la sortie.
+    titre "Retour à l'état normal"
+    BASE_ARRETEE=1 ;;
 
   *) sed -n 3p "$0"; exit 1 ;;
 esac
