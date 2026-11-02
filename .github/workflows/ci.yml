@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.1"
+      - name: Format
+        run: terraform -chdir=infrastructure fmt -check -recursive
+      - name: Init (without backend)
+        run: terraform -chdir=infrastructure init -backend=false
+      - name: Validate
+        run: terraform -chdir=infrastructure validate
+      - name: Init bootstrap
+        run: terraform -chdir=infrastructure/bootstrap init -backend=false
+      - name: Validate bootstrap
+        run: terraform -chdir=infrastructure/bootstrap validate
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install -r backend/requirements-dev.txt
+      - name: Tests
+        working-directory: backend
+        run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend
+        run: docker build -t simplmarket-backend backend
+      - name: Build frontend
+        run: docker build -t simplmarket-frontend frontend
+
+  secrets:
+    # Bloque un commit qui contiendrait une clé ou un mot de passe.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 detect --source=/repo --no-banner --redact
