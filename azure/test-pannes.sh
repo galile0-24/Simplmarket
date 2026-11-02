@@ -1,64 +1,144 @@
 #!/usr/bin/env bash
-# Démo de résilience et d'élasticité, scénario par scénario (à lancer pendant la soutenance).
-# Usage : bash azure/test-pannes.sh [charge|worker|worker-brutal|redis|api|noeud|etat]
-# Suivre en parallèle dans un autre terminal :  kubectl -n simplmarket get pods -o wide -w
+# Démo de résilience et d'élasticité, scénario par scénario, utilisable en soutenance.
+#   bash azure/test-pannes.sh etat | charge | worker | worker-brutal | redis | api | noeud | ajout-noeud | base | maj-ratee
+# Suivre en parallèle dans un autre terminal : kubectl -n simplmarket get pods -o wide -w
+# Les scénarios qui créent des tâches passent le worker en simulé : aucun appel au modèle, aucun quota consommé.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
-NS=simplmarket
-URL="http://$DNS_LABEL.$LOCATION.cloudapp.azure.com"
-titre() { echo; echo "### $*"; }
+# Ici, aucun identifiant Azure à protéger, et curl a besoin que /dev/null soit converti sous Git Bash.
+unset MSYS_NO_PATHCONV
 
-etat() {
-  titre "État"
-  kubectl -n $NS get hpa,scaledobject 2>/dev/null || true
-  kubectl -n $NS get pods -o wide
-  kubectl get nodes -L topology.kubernetes.io/zone
-  curl -s "$URL/api/ready"; echo
+URL=$(sortie url_site)
+AUTH="$(sortie identifiant_site):$(sortie mot_de_passe_site)"
+titre() { echo; echo "### $*"; }
+api() { curl -fsS --ssl-no-revoke -m 30 -u "$AUTH" "$URL/api$1" "${@:2}"; }
+
+bilan() {
+  api "/jobs?limite=200" | python -c "
+import collections, json, sys
+taches = [t for t in json.load(sys.stdin) if t['origine'] == 'charge']
+statuts = collections.Counter(t['statut'] for t in taches)
+pods = {e['pod'] for t in taches for e in t['etapes']}
+print(dict(statuts), '| reprises :', sum(t['tentatives'] > 1 for t in taches), '| pods :', len(pods))"
+}
+
+simule() { kubectl -n "$NS" set env deploy/worker GENERATEUR=simule >/dev/null; kubectl -n "$NS" rollout status deploy/worker --timeout=240s >/dev/null; }
+reel() { kubectl -n "$NS" set env deploy/worker GENERATEUR- >/dev/null; kubectl -n "$NS" rollout status deploy/worker --timeout=240s >/dev/null; }
+creer_taches() { api /jobs/lot -X POST -H 'Content-Type: application/json' -d "{\"nombre\": $1}" -o /dev/null; }
+attendre_fin() {  # attend que toutes les tâches de charge soient terminées
+  for _ in $(seq 1 "${1:-60}"); do
+    sortie_bilan=$(bilan); echo "  $(date +%T) $sortie_bilan"
+    case "$sortie_bilan" in *en_attente*|*en_cours*) sleep 10 ;; *) return 0 ;; esac
+  done
+  return 1
+}
+disponibilite() {  # une requête par seconde, résumé des codes HTTP
+  for _ in $(seq 1 "$1"); do curl -s --ssl-no-revoke -m 5 -o /dev/null -w "%{http_code}\n" -u "$AUTH" "$URL/api/agents" || echo 000; sleep 1; done | sort | uniq -c | tr '\n' ' '; echo
 }
 
 case "${1:-etat}" in
+  etat)
+    titre "État"
+    kubectl -n "$NS" get hpa,scaledobject
+    kubectl -n "$NS" get pods -o wide
+    kubectl get nodes -L topology.kubernetes.io/zone
+    disponibilite 3 ;;
+
   charge)
-    # Élasticité : 20 tâches -> KEDA voit la file grandir -> jusqu'à 6 workers -> s'ils n'ont plus de place,
-    # le cluster autoscaler ajoute un 2e nœud. 2 minutes après la fin, tout redescend.
-    # En mode réel, 20 tâches font environ 60 appels au modèle et atteignent les limites de l'offre gratuite :
-    # passer d'abord en simulé :  kubectl -n simplmarket set env deploy/worker GENERATEUR=simule
-    titre "Test de charge : 20 tâches"
-    curl -s -X POST "$URL/api/jobs/lot" -H 'Content-Type: application/json' -d '{"nombre": 20}'; echo
-    for _ in $(seq 1 12); do
-      sleep 10
-      echo "--- $(date +%T) workers : $(kubectl -n $NS get deploy worker -o jsonpath='{.status.readyReplicas}/{.spec.replicas}')  nœuds : $(kubectl get nodes --no-headers | wc -l)"
-    done ;;
+    # 60 tâches : KEDA voit la file grandir et monte jusqu'à 6 workers. 2 minutes après la fin, tout redescend.
+    titre "Élasticité : 60 tâches"
+    simule; creer_taches 60
+    for _ in $(seq 1 6); do sleep 10; echo "  $(date +%T) workers : $(kubectl -n "$NS" get deploy worker -o jsonpath='{.status.readyReplicas}')  $(bilan)"; done
+    attendre_fin; reel ;;
+
   worker)
-    # Arrêt propre (SIGTERM) : ARQ remet la tâche en file, reprise en quelques secondes ailleurs.
-    P=$(kubectl -n $NS get pod -l app=worker -o jsonpath='{.items[0].metadata.name}')
-    titre "Suppression propre du worker $P"
-    kubectl -n $NS delete pod "$P" --wait=false
-    echo "Dans l'onglet Supervision : les tâches touchées affichent « reprise ×1 »." ;;
+    # Arrêt propre (SIGTERM) : ARQ remet la tâche en file, un autre worker reprend à la dernière étape enregistrée.
+    titre "Worker supprimé pendant le traitement"
+    simule; creer_taches 20; sleep 12
+    P=$(kubectl -n "$NS" get pod -l app=worker -o jsonpath='{.items[0].metadata.name}')
+    echo "  suppression de $P"; kubectl -n "$NS" delete pod "$P" --wait=false >/dev/null
+    attendre_fin; reel ;;
+
   worker-brutal)
-    # Arrêt brutal (comme un nœud perdu) : reprise après JOB_TIMEOUT + 10 s (ConfigMap).
-    P=$(kubectl -n $NS get pod -l app=worker -o jsonpath='{.items[0].metadata.name}')
-    titre "Arrêt brutal du worker $P (reprise après JOB_TIMEOUT)"
-    kubectl -n $NS delete pod "$P" --grace-period=0 --force ;;
+    # Arrêt brutal, comme un nœud perdu : la tâche n'est reprise qu'après JOB_TIMEOUT + 10 s.
+    titre "Worker tué brutalement (reprise après 70 s avec JOB_TIMEOUT=60)"
+    kubectl -n "$NS" set env deploy/worker GENERATEUR=simule JOB_TIMEOUT=60 >/dev/null
+    kubectl -n "$NS" rollout status deploy/worker --timeout=240s >/dev/null
+    creer_taches 10; sleep 8
+    P=$(kubectl -n "$NS" get pod -l app=worker -o jsonpath='{.items[0].metadata.name}')
+    echo "  arrêt brutal de $P"; kubectl -n "$NS" delete pod "$P" --grace-period=0 --force >/dev/null 2>&1
+    attendre_fin
+    kubectl -n "$NS" set env deploy/worker GENERATEUR- JOB_TIMEOUT- >/dev/null
+    kubectl -n "$NS" rollout status deploy/worker --timeout=240s >/dev/null ;;
+
   redis)
-    # La file est persistée (AOF sur disque ZRS) : rien n'est perdu au redémarrage de Redis.
-    titre "Redémarrage de Redis"
-    kubectl -n $NS delete pod redis-0
-    kubectl -n $NS rollout status statefulset/redis --timeout=180s
-    kubectl -n $NS exec redis-0 -- redis-cli dbsize ;;
+    # Workers en pause, tâches en attente dans Redis, redémarrage de Redis : la file doit survivre (AOF sur disque ZRS).
+    titre "Redis redémarré avec des tâches en attente"
+    simule
+    kubectl -n "$NS" annotate scaledobject worker autoscaling.keda.sh/paused-replicas=0 --overwrite >/dev/null
+    kubectl -n "$NS" wait --for=delete pod -l app=worker --timeout=180s >/dev/null 2>&1 || true
+    creer_taches 15; sleep 3
+    avant=$(kubectl -n "$NS" exec redis-0 -- redis-cli dbsize | tr -d '\r')
+    kubectl -n "$NS" delete pod redis-0 >/dev/null
+    kubectl -n "$NS" rollout status statefulset/redis --timeout=180s >/dev/null
+    echo "  clés dans Redis : $avant avant, $(kubectl -n "$NS" exec redis-0 -- redis-cli dbsize | tr -d '\r') après le redémarrage"
+    kubectl -n "$NS" annotate scaledobject worker autoscaling.keda.sh/paused-replicas- >/dev/null
+    attendre_fin; reel ;;
+
   api)
     # 2 réplicas derrière le Service : le site répond pendant que le pod est recréé.
-    P=$(kubectl -n $NS get pod -l app=api -o jsonpath='{.items[0].metadata.name}')
-    titre "Suppression de l'api $P, le site doit continuer à répondre"
-    kubectl -n $NS delete pod "$P" --wait=false
-    for _ in $(seq 1 10); do env -u MSYS_NO_PATHCONV curl -s -o /dev/null -w "%{http_code} " "$URL/api/agents"; sleep 1; done; echo ;;
+    titre "Suppression d'une api : le site doit continuer à répondre"
+    P=$(kubectl -n "$NS" get pod -l app=api -o jsonpath='{.items[0].metadata.name}')
+    kubectl -n "$NS" delete pod "$P" --wait=false >/dev/null
+    disponibilite 15 ;;
+
   noeud)
-    # Panne d'un nœud (simulée par un drain) : les pods partent ailleurs en respectant les PDB ;
-    # s'il n'y a plus de place, le cluster autoscaler crée un nœud (éventuellement dans une autre zone).
-    N=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
+    # Panne d'un nœud, simulée par un vidage : les pods partent ailleurs en respectant les PDB,
+    # et l'autoscaler crée un nœud s'il n'y a plus de place.
+    N=$(kubectl -n "$NS" get pod -l app=api -o jsonpath='{.items[0].spec.nodeName}')
     titre "Vidage du nœud $N"
     kubectl cordon "$N"
-    kubectl drain "$N" --ignore-daemonsets --delete-emptydir-data --timeout=600s || true
-    echo "Remettre le nœud en service : kubectl uncordon $N" ;;
-  etat) etat ;;
-  *) echo "Usage : $0 [charge|worker|worker-brutal|redis|api|noeud|etat]"; exit 1 ;;
+    kubectl drain "$N" --ignore-daemonsets --delete-emptydir-data --timeout=600s &
+    disponibilite 30
+    wait
+    kubectl get nodes
+    kubectl -n "$NS" get pods -o wide
+    kubectl uncordon "$N" ;;
+
+  ajout-noeud)
+    # Une réservation trop grosse pour le nœud : l'autoscaler ajoute un 2e nœud, puis le rend 5 min après.
+    titre "Élasticité des nœuds"
+    kubectl -n default create deployment reservation --image=registry.k8s.io/pause:3.10 >/dev/null
+    kubectl -n default set resources deployment reservation --requests=cpu=1500m >/dev/null
+    for _ in $(seq 1 24); do
+      n=$(kubectl get nodes --no-headers | wc -l); echo "  $(date +%T) nœuds : $n"
+      [ "$n" -ge 2 ] && break; sleep 20
+    done
+    kubectl -n default delete deployment reservation >/dev/null
+    echo "  réservation retirée, retour à 1 nœud attendu sous ~10 min"
+    for _ in $(seq 1 45); do
+      n=$(kubectl get nodes --no-headers | wc -l); [ "$n" -le 1 ] && { echo "  $(date +%T) retour à 1 nœud"; break; }; sleep 20
+    done ;;
+
+  base)
+    # Base injoignable : l'api sort de l'équilibrage (503) sans être tuée, puis revient toute seule.
+    titre "PostgreSQL arrêté puis relancé (~10 min)"
+    export MSYS_NO_PATHCONV=1
+    az postgres flexible-server stop -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
+    sleep 30; kubectl -n "$NS" get pods -l app=api; disponibilite 5
+    az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
+    kubectl -n "$NS" rollout status deploy/api --timeout=300s
+    sleep 30; kubectl -n "$NS" get pods -l app=api; disponibilite 5 ;;
+
+  maj-ratee)
+    # Une version qui ne démarre pas : les anciens pods continuent de servir, puis retour arrière.
+    titre "Mise à jour défectueuse puis retour arrière"
+    image=$(kubectl -n "$NS" get deploy api -o jsonpath='{.spec.template.spec.containers[0].image}')
+    kubectl -n "$NS" set image deploy/api "api=${image%:*}:version-inexistante" >/dev/null
+    sleep 30; kubectl -n "$NS" get pods -l app=api; disponibilite 5
+    kubectl -n "$NS" rollout undo deploy/api >/dev/null
+    kubectl -n "$NS" rollout status deploy/api --timeout=240s
+    disponibilite 3 ;;
+
+  *) sed -n 3p "$0"; exit 1 ;;
 esac

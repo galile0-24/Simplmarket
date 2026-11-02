@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Supprime TOUT (groupe de ressources, et le groupe MC_* créé par AKS). Irréversible : données PostgreSQL perdues.
-# Coût ensuite : 0 $. Pour tout recréer à l'identique (même URL) : bash azure/deploy.sh (~25 min).
+# Supprime toute l'application : cluster, base, registre, coffre, réseau. Irréversible : données PostgreSQL perdues.
+# Le Blob du state reste en place (quelques centimes par mois) : bash azure/deploy.sh recrée tout, avec la même URL.
+# Pour supprimer aussi le state : bash azure/destroy.sh --avec-state
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
-read -r -p "Supprimer définitivement $RG et tout son contenu ? (oui/non) " r
+SUFFIXE=$(sed -n 's/^suffixe *= *"\(.*\)"/\1/p' "$TFVARS")
+ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+TF_VAR_email_alerte=$(az account show --query user.name -o tsv)
+export ARM_SUBSCRIPTION_ID TF_VAR_email_alerte
+
+read -r -p "Supprimer définitivement l'application et ses données ? (oui/non) " r
 [ "$r" = "oui" ] || exit 1
-echo "Suppression de $RG (5 à 10 min)…"
-az group delete -n "$RG" --yes
-# Azure garde un Key Vault supprimé 7 jours sous son nom : on le purge pour que deploy.sh puisse le recréer.
-az keyvault purge -n "$KV" --location "$LOCATION" -o none 2>/dev/null || true
-echo "Tout est supprimé. azure/.state est conservé : deploy.sh recréera les mêmes noms et la même URL."
+tf destroy -input=false -auto-approve
+
+if [ "${1:-}" = "--avec-state" ]; then
+  terraform -chdir=infrastructure/bootstrap destroy -input=false -auto-approve -var "suffixe=$SUFFIXE"
+fi
+echo "Tout est supprimé."
