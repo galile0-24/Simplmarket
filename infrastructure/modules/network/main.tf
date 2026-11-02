@@ -54,6 +54,8 @@ resource "azurerm_subnet" "db" {
   resource_group_name  = var.groupe
   virtual_network_name = azurerm_virtual_network.donnees.name
   address_prefixes     = [var.cidr_db]
+  # Azure l'ajoute lui-même en créant la base : le déclarer garde un terraform plan vide.
+  service_endpoints = ["Microsoft.Storage"]
 
   delegation {
     name = "postgresql"
