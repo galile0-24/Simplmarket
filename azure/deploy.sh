@@ -32,7 +32,13 @@ terraform -chdir=infrastructure/bootstrap apply -input=false -auto-approve -var 
 terraform -chdir=infrastructure/bootstrap output -raw backend_hcl > infrastructure/backend.hcl
 
 etape "2. Infrastructure : terraform plan puis apply"
-tf init -input=false -reconfigure -backend-config=backend.hcl >/dev/null
+# Le droit sur le Blob, tout juste donné, met quelques minutes à s'appliquer lors du tout premier déploiement.
+for essai in $(seq 1 30); do
+  tf init -input=false -reconfigure -backend-config=backend.hcl >/dev/null 2>&1 && break
+  [ "$essai" -lt 30 ] || { tf init -input=false -reconfigure -backend-config=backend.hcl; exit 1; }
+  echo "Accès au state pas encore actif, nouvel essai dans 20 s"
+  sleep 20
+done
 tf plan -input=false -out=tfplan
 tf apply -input=false tfplan
 rm -f infrastructure/tfplan

@@ -50,16 +50,29 @@ PostgreSQL et Redis doivent tourner en local (par exemple `docker compose up -d 
 
 ```bash
 cd backend
-python -m venv .venv && .venv/Scripts/pip install -r requirements.txt
+python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt
+echo "DATABASE_URL=postgresql+asyncpg://agence:agence@localhost:5432/agence" > .env    # base locale de docker compose
 .venv/Scripts/uvicorn app.api:app --reload --port 8000     # terminal 1
 .venv/Scripts/arq app.worker.WorkerSettings                # terminal 2
 cd ../frontend && npm install && npm run dev               # terminal 3 : http://localhost:5173
 ```
 
+Tests : `cd backend && .venv/Scripts/pytest` (aucun accès réseau).
+
+## Déploiement sur Azure
+
+Tout est décrit par du code : **[DEPLOIEMENT.md](DEPLOIEMENT.md)** explique l'architecture, les commandes,
+la sécurité, les coûts et le lien avec chaque cours.
+
+```bash
+bash azure/deploy.sh     # Terraform, images, manifestes
+bash azure/destroy.sh    # supprime tout en fin de séance
+```
+
 ## Répartition du travail cloud
 
-L'application est terminée côté code : il reste à la déployer et à l'exploiter sur Azure.
-Les informations nécessaires (images, variables, sondes, métriques) sont dans les sections suivantes.
+La répartition ci-dessous est le plan de départ du projet. Le déploiement (partie de Mehdi), KEDA, le HPA et le
+pipeline de validation sont faits. Restent à Mokhmad : Prometheus + Grafana et le déploiement continu.
 
 ### Mehdi : déploiement sur AKS
 
@@ -114,7 +127,7 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 
 | Variable | Utilisée par | Défaut | Rôle |
 |---|---|---|---|
-| `DATABASE_URL` | api, worker | `postgresql+asyncpg://agence:agence@localhost:5432/agence` | Connexion PostgreSQL (pilote `asyncpg` obligatoire) |
+| `DATABASE_URL` | api, worker | **obligatoire** | **Secret** : connexion PostgreSQL (pilote `asyncpg` obligatoire) |
 | `REDIS_URL` | api, worker | `redis://localhost:6379/0` | File d'attente |
 | `GENERATEUR` | worker | `simule` | `simule` (gratuit), `gemini` ou `claude` |
 | `GEMINI_API_KEY` | worker | vide | **Secret** : gardé dans `azure/.state`, mis dans Key Vault par `deploy.sh` |
@@ -140,6 +153,9 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 | `GET /marque` · `PUT /marque` | Profil de marque |
 
 ### Sondes et métriques
+
+Ces routes restent internes au cluster : nginx renvoie 404 sur `/api/health`, `/api/ready`, `/api/metrics` et
+`/api/docs`, et seul le namespace `monitoring` peut joindre les métriques directement.
 
 | Route | Service | Usage |
 |---|---|---|
@@ -173,6 +189,9 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 
 ## Scénario de démo
 
+Sur le cluster, `bash azure/test-pannes.sh` déroule tous ces scénarios et d'autres, sans consommer de quota Gemini.
+À la main, passer d'abord en simulé : `kubectl -n simplmarket set env deploy/worker GENERATEUR=simule`.
+
 1. Onglet **Supervision**, cliquer sur **Test de charge · 20 tâches** (réparties sur les 6 agents) :
    chaque ligne montre le pod qui a fait chaque étape.
 2. Pendant le traitement : `kubectl delete pod <un-worker>` (en local : `docker stop pilote-agence-worker-1`).
@@ -192,4 +211,9 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 - `backend/app/db.py` : tables `jobs` et `marque` (l'ancienne table de la v1 est renommée `jobs_v1`)
 - `backend/app/config.py` : variables d'environnement
 - `frontend/src/` : `App.tsx` (en-tête, onglets, conversations), `Conversation.tsx` (chat), `ProfilMarque.tsx`, `Supervision.tsx`
+- `backend/tests/` : tests automatiques, sans réseau
 - `docker-compose.yml` : les 5 services (db, redis, api, worker ×2, frontend)
+- `infrastructure/` : l'infrastructure Azure en Terraform (modules `network`, `storage`, `compute`, `secrets`)
+- `k8s/` : les manifestes Kubernetes
+- `azure/` : scripts de déploiement, d'arrêt et de démonstration des pannes
+- `.github/workflows/ci.yml` : validation automatique de chaque changement
