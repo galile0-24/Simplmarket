@@ -90,7 +90,9 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
         except ErreurTemporaire as e:
             if ctx["job_try"] < settings().max_tentatives:
                 raise Retry(defer=10 * ctx["job_try"]) from e
-            _echouer(job, str(e))
+            # Le détail reste dans les journaux : il ne doit pas remonter jusqu'à l'interface.
+            log.warning("Tâche %s abandonnée : %s", job_id, e)
+            _echouer(job, "Le service du modèle reste indisponible après plusieurs essais.")
         except ErreurDefinitive as e:
             _echouer(job, str(e))
         else:

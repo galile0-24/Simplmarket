@@ -1,6 +1,7 @@
 """Appels au modèle : par l'API Claude ou Gemini, ou simulés (gratuits) pour les tests et la démo cloud."""
 import asyncio
 import json
+import logging
 import re
 
 import anthropic
@@ -11,6 +12,8 @@ from google.genai import types as genai_types
 
 from .agents import AGENTS
 from .config import settings
+
+log = logging.getLogger(__name__)
 
 # Modèles qui acceptent le repli automatique côté serveur en cas de refus.
 MODELES_AVEC_REPLI = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5"}
@@ -113,7 +116,8 @@ async def appeler_claude(
     ) as e:
         raise ErreurTemporaire(str(e)) from e
     except anthropic.APIStatusError as e:
-        raise ErreurDefinitive(f"API Claude ({e.status_code}) : {e.message}") from e
+        log.warning("API Claude (%s) : %s", e.status_code, e.message)
+        raise ErreurDefinitive(f"Le modèle n'a pas pu traiter cette demande (erreur {e.status_code}).") from e
 
     if reponse.stop_reason == "refusal":
         raise ErreurDefinitive("Le modèle a refusé cette demande.")
@@ -171,7 +175,8 @@ async def appeler_gemini(
     except genai_errors.ClientError as e:
         if e.code in (408, 429):
             raise ErreurTemporaire(str(e)) from e
-        raise ErreurDefinitive(f"API Gemini ({e.code}) : {e.message}") from e
+        log.warning("API Gemini (%s) : %s", e.code, e.message)
+        raise ErreurDefinitive(f"Le modèle n'a pas pu traiter cette demande (erreur {e.code}).") from e
     except httpx.HTTPError as e:
         raise ErreurTemporaire(str(e)) from e
 

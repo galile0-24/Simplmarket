@@ -3,6 +3,7 @@
 Lancement : uvicorn app.api:app --host 0.0.0.0 --port 8000
 Aucune route n'attend les agents : elles répondent tout de suite, le worker fait le travail.
 """
+import logging
 import socket
 import uuid
 from contextlib import asynccontextmanager
@@ -20,6 +21,7 @@ from .agents import AGENTS
 from .config import settings
 from .db import Job, Marque, creer_moteur, creer_sessions, initialiser
 
+log = logging.getLogger(__name__)
 POD = socket.gethostname()
 JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
 
@@ -247,18 +249,21 @@ async def sante():
 @app.get("/ready")
 async def pret(request: Request, response: Response):
     """Sonde de disponibilité : PostgreSQL et Redis sont joignables."""
+    # Le détail d'une panne (adresses, hôtes internes) reste dans les journaux, jamais dans la réponse.
     verifications = {}
     try:
         async with request.app.state.moteur.connect() as conn:
             await conn.execute(text("SELECT 1"))
         verifications["postgres"] = "ok"
-    except Exception as e:
-        verifications["postgres"] = str(e)
+    except Exception:
+        log.warning("PostgreSQL injoignable", exc_info=True)
+        verifications["postgres"] = "injoignable"
     try:
         await request.app.state.file.ping()
         verifications["redis"] = "ok"
-    except Exception as e:
-        verifications["redis"] = str(e)
+    except Exception:
+        log.warning("Redis injoignable", exc_info=True)
+        verifications["redis"] = "injoignable"
 
     pret_ = all(v == "ok" for v in verifications.values())
     if not pret_:

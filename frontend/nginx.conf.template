@@ -1,6 +1,6 @@
-# ${API_URL} est remplacé au démarrage du conteneur (http://api:8000 par défaut).
+# ${API_URL}, ${AUTH_BASIC} et ${AUTH_FILE} sont remplacés au démarrage du conteneur.
 server {
-    listen 80;
+    listen 8080;
     root /usr/share/nginx/html;
     server_tokens off;
 
@@ -8,20 +8,33 @@ server {
     gzip_types text/css application/javascript application/json image/svg+xml;
     gzip_min_length 1024;
 
-    add_header X-Content-Type-Options nosniff always;
-    add_header X-Frame-Options DENY always;
-    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    # Mot de passe sur tout le site, API comprise.
+    auth_basic ${AUTH_BASIC};
+    auth_basic_user_file ${AUTH_FILE};
+
+    include /etc/nginx/securite.conf;
+
+    # Sonde de santé de Kubernetes : doit répondre sans mot de passe.
+    location = /healthz {
+        auth_basic off;
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Routes internes de l'API (sondes, métriques, documentation) : jamais exposées à Internet.
+    location ~ ^/api/(metrics|docs|redoc|openapi\.json|ready|health)(/|$) {
+        return 404;
+    }
 
     location /api/ {
         proxy_pass ${API_URL}/;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Le mot de passe du site s'arrête ici : l'API n'en a pas besoin.
+        proxy_set_header Authorization "";
         proxy_read_timeout 120s;
-    }
-
-    location = /healthz {
-        access_log off;
-        return 200 "ok\n";
+        include /etc/nginx/securite.conf;
     }
 
     # Fichiers produits par Vite : leur nom contient une empreinte du contenu (URL versionnée),
@@ -29,15 +42,14 @@ server {
     location /assets/ {
         expires 1y;
         add_header Cache-Control "public, immutable";
-        add_header X-Content-Type-Options nosniff always;
+        include /etc/nginx/securite.conf;
         try_files $uri =404;
     }
 
     # index.html n'est jamais mis en cache : une nouvelle version est visible tout de suite.
     location / {
         add_header Cache-Control "no-cache";
-        add_header X-Content-Type-Options nosniff always;
-        add_header X-Frame-Options DENY always;
+        include /etc/nginx/securite.conf;
         try_files $uri /index.html;
     }
 }
