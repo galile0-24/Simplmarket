@@ -19,3 +19,13 @@ TAG=${TAG:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
 
 tf() { terraform -chdir=infrastructure "$@"; }
 sortie() { tf output -raw "$1"; }
+
+# Abonnement, e-mail et adresse IP : lus à l'exécution, jamais écrits dans le code.
+variables_azure() {
+  ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+  TF_VAR_email_alerte=$(az account show --query user.name -o tsv)
+  # Moindre privilège : l'API Kubernetes n'accepte que l'adresse de la personne qui déploie.
+  # Pour ajouter un coéquipier : TF_VAR_ips_api_autorisees='["adresse1/32","adresse2/32"]' bash azure/deploy.sh
+  TF_VAR_ips_api_autorisees=${TF_VAR_ips_api_autorisees:-"[\"$(curl -fsS -m 15 https://api.ipify.org)/32\"]"}
+  export ARM_SUBSCRIPTION_ID TF_VAR_email_alerte TF_VAR_ips_api_autorisees
+}

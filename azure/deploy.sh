@@ -18,13 +18,7 @@ done
 [ -f "$TFVARS" ] || { echo "Copier $TFVARS.example en $TFVARS, puis le compléter." >&2; exit 1; }
 SUFFIXE=$(sed -n 's/^suffixe *= *"\(.*\)"/\1/p' "$TFVARS")
 
-# Abonnement, e-mail et adresse IP : lus à l'exécution, jamais écrits dans le code.
-ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
-TF_VAR_email_alerte=$(az account show --query user.name -o tsv)
-# Moindre privilège : l'API Kubernetes n'accepte que l'adresse de la personne qui déploie.
-# Pour ajouter un coéquipier : TF_VAR_ips_api_autorisees='["adresse1/32","adresse2/32"]' bash azure/deploy.sh
-TF_VAR_ips_api_autorisees=${TF_VAR_ips_api_autorisees:-"[\"$(curl -fsS -m 15 https://api.ipify.org)/32\"]"}
-export ARM_SUBSCRIPTION_ID TF_VAR_email_alerte TF_VAR_ips_api_autorisees
+variables_azure
 
 etape "1. Blob privé qui garde le state Terraform"
 terraform -chdir=infrastructure/bootstrap init -input=false >/dev/null

@@ -71,8 +71,13 @@ variable "zones" {
 variable "ips_api_autorisees" {
   description = "Adresses autorisées à joindre l'API Kubernetes (CIDR). Fournies par azure/deploy.sh, jamais écrites dans le code."
   type        = list(string)
-  default     = []
   sensitive   = true
+
+  # Pour AKS, une liste vide veut dire « ouvert à tout Internet ».
+  validation {
+    condition     = length(var.ips_api_autorisees) > 0
+    error_message = "Au moins une adresse est obligatoire : une liste vide ouvrirait l'API Kubernetes à tout Internet."
+  }
 }
 
 variable "taille_postgres" {
