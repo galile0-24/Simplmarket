@@ -1,0 +1,8 @@
+# Copier en terraform.tfvars (jamais commité : exclu par .gitignore), puis compléter.
+
+# 3 à 8 lettres minuscules ou chiffres : donne l'adresse https://simplmarket-<suffixe>.belgiumcentral.cloudapp.azure.com
+suffixe = "abc123"
+owner   = "votre-nom"
+
+# Clé créée sur Google AI Studio.
+gemini_api_key = "..."
