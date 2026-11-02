@@ -1,6 +1,30 @@
+# Secrets et configuration locale
 .env
+azure/.state
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+infrastructure/backend.hcl
+
+# Terraform : le state contient des données sensibles (cours 5), il vit dans un Blob privé
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfplan
+tfplan
+
+# Journaux locaux
+*.log
+azure/.pg-corps.json
+
+# Python
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
+
+# Frontend
 node_modules/
 dist/

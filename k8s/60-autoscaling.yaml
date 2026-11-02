@@ -1,0 +1,53 @@
+# Élasticité (cours 1 et 3), sur trois niveaux :
+#   pods api     -> HPA sur le CPU (2 à 4)
+#   pods worker  -> KEDA sur la longueur de la file (1 à 6)
+#   nœuds        -> cluster autoscaler d'AKS (1 à 2), qui ajoute un nœud quand des pods n'ont plus de place
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+  namespace: simplmarket
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: postgres
+  namespace: simplmarket
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: simplmarket-secrets
+      key: KEDA_PG_CONNECTION
+---
+# La file ARQ n'est pas une simple liste Redis : on compte les tâches non terminées dans PostgreSQL.
+# Cible : 5 tâches par worker (= JOBS_PAR_WORKER). Maximum 6 workers et non 10 :
+#   - PostgreSQL B1ms accepte 50 connexions ; 6 workers x 5 tâches + l'api restent en dessous ;
+#   - le quota étudiant limite le cluster à 2 nœuds B2s.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker
+  namespace: simplmarket
+spec:
+  scaleTargetRef: { name: worker }
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  pollingInterval: 10
+  # Redescend 2 min après la fin du pic : on ne paie pas des workers inutiles.
+  cooldownPeriod: 120
+  triggers:
+    - type: postgresql
+      metadata:
+        query: "SELECT COUNT(*) FROM jobs WHERE statut IN ('en_attente', 'en_cours')"
+        targetQueryValue: "5"
+        activationTargetQueryValue: "0"
+      authenticationRef: { name: postgres }

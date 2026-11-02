@@ -1,0 +1,78 @@
+# Workers ARQ : même image que l'api, seule la commande change.
+# Pas de « replicas » : KEDA (60-autoscaling.yaml) le fixe selon le nombre de tâches en cours.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: simplmarket
+spec:
+  revisionHistoryLimit: 5
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: worker }
+  template:
+    metadata:
+      labels: { app: worker, tier: back }
+    spec:
+      # SIGTERM (mise à jour, réduction d'échelle, kubectl delete pod) : ARQ remet la tâche en file
+      # et un autre worker la reprend après la dernière étape enregistrée en base.
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: worker } }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: worker
+          image: __ACR__/simplmarket-backend:__TAG__
+          command: ["arq", "app.worker.WorkerSettings"]
+          ports:
+            - name: metrics
+              containerPort: 9100
+          envFrom:
+            - configMapRef: { name: simplmarket-config }
+            - secretRef: { name: simplmarket-secrets }
+          # Le serveur de métriques démarre avec le worker : s'il ne répond plus, le worker est bloqué.
+          livenessProbe:
+            tcpSocket: { port: metrics }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 160Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: secrets, mountPath: /mnt/secrets, readOnly: true }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes: { secretProviderClass: simplmarket-keyvault }
+---
+# Service sans IP (headless) : permet à Prometheus de trouver chaque worker (:9100/metrics).
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-metrics
+  namespace: simplmarket
+  labels: { app: worker }
+spec:
+  clusterIP: None
+  selector: { app: worker }
+  ports:
+    - name: metrics
+      port: 9100
+      targetPort: metrics

@@ -25,11 +25,11 @@ superviseur ──> un des 6 agents ──> relecture
 ```
 navigateur ──> frontend (nginx) ──/api──> api (FastAPI) ──> PostgreSQL (tâches, étapes, marque)
                                               │
-                                              └──> Redis (file ARQ) ──> worker ×N (LangGraph) ──> API Claude
+                                              └──> Redis (file ARQ) ──> worker ×N (LangGraph) ──> API Gemini ou Claude
 ```
 
 Par défaut la génération est **simulée** (gratuite, livrables types), pratique pour développer et pour
-les tests de charge. Avec `GENERATEUR=claude`, chaque agent appelle réellement Claude.
+les tests de charge. Avec `GENERATEUR=gemini` ou `GENERATEUR=claude`, chaque agent appelle réellement le modèle.
 
 ## Lancer en local
 
@@ -116,7 +116,10 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 |---|---|---|---|
 | `DATABASE_URL` | api, worker | `postgresql+asyncpg://agence:agence@localhost:5432/agence` | Connexion PostgreSQL (pilote `asyncpg` obligatoire) |
 | `REDIS_URL` | api, worker | `redis://localhost:6379/0` | File d'attente |
-| `GENERATEUR` | worker | `simule` | `simule` (gratuit) ou `claude` |
+| `GENERATEUR` | worker | `simule` | `simule` (gratuit), `gemini` ou `claude` |
+| `GEMINI_API_KEY` | worker | vide | **Secret** : gardé dans `azure/.state`, mis dans Key Vault par `deploy.sh` |
+| `MODELE_GEMINI` | worker | `gemini-3.5-flash-lite` | Modèle Gemini utilisé |
+| `RECHERCHE_WEB` | worker | `true` | `false` sur l'offre gratuite de Gemini : pas de recherche Google, mais lecture des URL données |
 | `ANTHROPIC_API_KEY` | worker | vide | **Secret** : à mettre dans Key Vault ou un Secret Kubernetes |
 | `MODELE` | worker | `claude-opus-5-5` | `claude-haiku-5-5` est bien moins cher pour les tests de charge |
 | `EFFORT` | worker | `medium` | `low`, `medium` ou `high` |
@@ -185,7 +188,7 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 - `backend/app/worker.py` : exécution du graphe, reprise, métriques du worker
 - `backend/app/graphe.py` : le graphe LangGraph (superviseur → agent → relecture)
 - `backend/app/agents.py` : les 6 agents (consignes, outils web, exemples)
-- `backend/app/generation.py` : appels à Claude (outils serveur, repli en cas de refus) ou simulation
+- `backend/app/generation.py` : appels à Gemini ou Claude (outils serveur, repli en cas de refus) ou simulation
 - `backend/app/db.py` : tables `jobs` et `marque` (l'ancienne table de la v1 est renommée `jobs_v1`)
 - `backend/app/config.py` : variables d'environnement
 - `frontend/src/` : `App.tsx` (en-tête, onglets, conversations), `Conversation.tsx` (chat), `ProfilMarque.tsx`, `Supervision.tsx`

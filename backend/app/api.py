@@ -233,7 +233,9 @@ async def enregistrer_marque(entree: MarqueEntree, session=Depends(session_db)):
 
 @app.get("/info")
 async def info():
-    return {"pod": POD, "generateur": settings().generateur, "modele": settings().modele}
+    reglages = settings()
+    modele = reglages.modele_gemini if reglages.generateur == "gemini" else reglages.modele
+    return {"pod": POD, "generateur": reglages.generateur, "modele": modele}
 
 
 @app.get("/health")

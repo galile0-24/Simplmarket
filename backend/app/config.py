@@ -12,11 +12,15 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # « simule » : aucun appel payant, chaque étape attend quelques secondes et renvoie un gabarit.
-    # « claude » : chaque agent appelle l'API Claude (avec recherche web pour certains).
-    generateur: Literal["simule", "claude"] = "simule"
+    # « claude » / « gemini » : chaque agent appelle ce modèle (avec recherche web pour certains).
+    generateur: Literal["simule", "claude", "gemini"] = "simule"
     duree_etape_simulee: float = 3.0
     anthropic_api_key: str = ""
     modele: str = "claude-opus-5-5"
+    gemini_api_key: str = ""
+    modele_gemini: str = "gemini-3.5-flash-lite"
+    # Recherche Google des agents Gemini : non disponible sur l'offre gratuite des modèles Gemini 3.
+    recherche_web: bool = True
     effort: Literal["low", "medium", "high"] = "medium"
 
     # Au-delà de cette durée, une tâche est considérée comme perdue et un autre worker la reprend.
