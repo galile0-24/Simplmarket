@@ -63,8 +63,9 @@ metadata:
 spec:
   replicas: 1
   revisionHistoryLimit: 3
+  # Le disque du certificat ne s'attache qu'à un nœud à la fois : l'ancien pod doit partir avant que le nouveau démarre.
   strategy:
-    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+    type: Recreate
   selector:
     matchLabels: { app: traefik }
   template:
@@ -77,6 +78,9 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        # Sans ce réglage, chaque montage du disque passe acme.json en 660 : Traefik exige 600 et ignore alors
+        # son certificat. Trouvé par le scénario « noeud » de azure/test-pannes.sh.
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: traefik
