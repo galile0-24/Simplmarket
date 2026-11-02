@@ -24,6 +24,11 @@ resource "azurerm_kubernetes_cluster" "principal" {
     # Nom temporaire exigé par Azure pour remplacer le pool lors d'un changement de taille.
     temporary_name_for_rotation = "systemp"
     tags                        = var.tags
+
+    # Mise à jour d'un nœud : un nœud de plus le temps de déplacer les pods.
+    upgrade_settings {
+      max_surge = "10%"
+    }
   }
 
   identity {
