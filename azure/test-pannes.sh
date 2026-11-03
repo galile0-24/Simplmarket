@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Démo de résilience et d'élasticité, scénario par scénario, utilisable en soutenance.
-#   bash azure/test-pannes.sh etat | charge | worker | worker-brutal | redis | api | noeud | ajout-noeud | base | maj-ratee | retablir
+#   bash azure/test-pannes.sh etat | charge | hpa | ajout-noeud | worker | worker-brutal | redis | api | noeud | base | sauvegarde | maj-ratee | retablir
 # Suivre en parallèle dans un autre terminal : kubectl -n simplmarket get pods -o wide -w
 # Les scénarios qui créent des tâches passent le worker en simulé : aucun appel au modèle, aucun quota consommé.
 set -euo pipefail
@@ -16,6 +16,10 @@ retablir() {
   kubectl -n "$NS" annotate scaledobject worker autoscaling.keda.sh/paused-replicas- >/dev/null 2>&1 || true
   kubectl -n "$NS" set env deploy/worker GENERATEUR- JOB_TIMEOUT- >/dev/null 2>&1 || true
   kubectl -n default delete deployment reservation --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete pod charge-api --ignore-not-found --now >/dev/null 2>&1 || true
+  if [ -n "${COPIE_BASE:-}" ]; then
+    MSYS_NO_PATHCONV=1 az postgres flexible-server delete -y -n "$COPIE_BASE" -g "$(sortie groupe)" -o none 2>/dev/null || true
+  fi
   for n in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do kubectl uncordon "$n" >/dev/null 2>&1 || true; done
   if [ -n "${BASE_ARRETEE:-}" ]; then
     MSYS_NO_PATHCONV=1 az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none 2>/dev/null || true
@@ -105,6 +109,50 @@ case "${1:-etat}" in
       n=$(kubectl -n "$NS" get deploy worker -o jsonpath='{.spec.replicas}')
       [ "$n" -le 1 ] && { echo "  $(date +%T) retour à 1 worker"; break; }; sleep 10
     done ;;
+
+  hpa)
+    # Charge CPU sur l'API depuis le cluster, avec l'étiquette du frontend, seul autorisé à la joindre (jamais « prêt », pour
+    # ne pas recevoir de trafic). Le HPA monte jusqu'à 4 pods, puis redescend à 2 après 5 min de stabilisation.
+    titre "Élasticité de l'API : charge CPU"
+    kubectl -n "$NS" run charge-api --restart=Never --image=busybox:1.36 --labels=app=frontend --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"charge-api","image":"busybox:1.36","command":["sh","-c","for i in 1 2 3 4 5 6 7 8; do (while :; do wget -q -O /dev/null http://api:8000/agents; done) & done; wait"],"readinessProbe":{"exec":{"command":["false"]}},"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},"resources":{"requests":{"cpu":"50m"},"limits":{"cpu":"500m"}}}]}}' >/dev/null
+    for _ in $(seq 1 30); do
+      n=$(kubectl -n "$NS" get deploy api -o jsonpath='{.status.readyReplicas}')
+      echo "  $(date +%T) api : $n pods, CPU $(kubectl -n "$NS" get hpa api -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}') %"
+      [ "$n" -ge 4 ] && break; sleep 15
+    done
+    echo "  site pendant la charge : $(disponibilite 5)"
+    kubectl -n "$NS" delete pod charge-api --now >/dev/null
+    echo "  $(date +%T) charge retirée, retour à 2 pods attendu sous ~6 min"
+    for _ in $(seq 1 40); do
+      n=$(kubectl -n "$NS" get deploy api -o jsonpath='{.spec.replicas}')
+      [ "$n" -le 2 ] && { echo "  $(date +%T) retour à 2 pods"; break; }; sleep 15
+    done ;;
+
+  sauvegarde)
+    # Une sauvegarde ne vaut que si on sait la restaurer : copie de la base à un instant passé, puis comparaison.
+    # La copie est un serveur temporaire, supprimé à la sortie (quelques centimes).
+    titre "Restauration de la base à un instant passé (~20 min)"
+    compter() {  # tâches dans la base du serveur $1, lues depuis un pod d'API : la base n'est joignable que du réseau privé
+      kubectl -n "$NS" exec deploy/api -- env HOTE="$1" python -c "
+import asyncio, os, re, asyncpg
+async def m():
+    u = os.environ['DATABASE_URL'].replace('+asyncpg', '').split('?')[0]
+    c = await asyncpg.connect(re.sub(r'@[^/]+/', '@' + os.environ['HOTE'] + ':5432/', u), ssl='require')
+    print(await c.fetchval('select count(*) from jobs'))
+asyncio.run(m())" | tr -d '\r'
+    }
+    G=$(sortie groupe); SOURCE=$(sortie postgres)
+    fqdn() { MSYS_NO_PATHCONV=1 az postgres flexible-server show -n "$1" -g "$G" --query fullyQualifiedDomainName -o tsv | tr -d '\r'; }
+    HOTE=$(fqdn "$SOURCE")
+    INSTANT=$(date -u +%Y-%m-%dT%H:%M:%SZ); avant=$(compter "$HOTE")
+    echo "  $(date +%T) instant choisi : $avant tâches"
+    simule; creer_taches 5; attendre_fin; reel
+    echo "  $(date +%T) 5 tâches ajoutées : $(compter "$HOTE") tâches dans la base"
+    # Azure ne restaure pas les toutes dernières minutes.
+    sleep 360
+    COPIE_BASE=pg-restauration-test
+    MSYS_NO_PATHCONV=1 az postgres flexible-server restore -n "$COPIE_BASE" -g "$G" --source-server "$SOURCE" --restore-time "$INSTANT" -y -o none
+    echo "  $(date +%T) copie restaurée : $(compter "$(fqdn "$COPIE_BASE")") tâches (attendu : $avant)" ;;
 
   worker)
     # Arrêt propre (SIGTERM) : ARQ remet la tâche en file, un autre worker reprend à la dernière étape enregistrée.

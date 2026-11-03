@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Redémarre l'environnement arrêté par stop.sh (~5 min). La base d'abord : l'api l'attend au démarrage.
+# Redémarre l'environnement arrêté par stop.sh (~7 min). La base d'abord : l'api l'attend au démarrage.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none

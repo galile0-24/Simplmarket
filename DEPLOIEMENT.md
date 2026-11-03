@@ -1,169 +1,236 @@
-# Déploiement de Simplmarket sur Azure (AKS)
+# Déploiement de Simplmarket sur Azure
 
-Tout se crée avec un script Azure CLI, sans passer par le portail. On peut le relancer, et il s'arrête proprement.
+L'infrastructure est décrite par **Terraform**, l'application par des **manifestes Kubernetes**, et le tout est versionné dans **Git**. Une commande recrée l'environnement à l'identique.
 
-**Mode d'emploi économique : l'environnement est éphémère.** Il n'existe que pendant qu'on s'en sert.
+## Démarrer
+
+Prérequis : Azure CLI, Terraform, kubectl. Docker n'est pas nécessaire : les images sont construites dans le cluster.
 
 ```bash
 az login
-bash azure/deploy.sh          # début de séance : crée tout (~15 min), même URL à chaque fois
-bash azure/test-pannes.sh     # démo : charge, pannes, élasticité
-bash azure/destroy.sh         # fin de séance : supprime tout -> 0 $ jusqu'à la prochaine fois
+cp infrastructure/terraform.tfvars.example infrastructure/terraform.tfvars   # puis le compléter
+bash azure/deploy.sh                                                         # ~15 min
 ```
 
-Pour une coupure courte, `bash azure/stop.sh` éteint le calcul (~1 $/jour) et `bash azure/start.sh` rallume en ~5 min. Pour une pause de quelques jours, `bash azure/pause.sh` supprime le cluster mais garde la base et les images (~0,30 $/jour) ; reprise avec `deploy.sh`.
+Le script affiche l'adresse du site. L'identifiant est `admin`, et le mot de passe s'obtient avec :
 
-Nouvelle version de l'application : augmenter `TAG` dans `azure/config.sh`, puis `bash azure/deploy.sh`. Les images sont reconstruites puis déployées progressivement, sans coupure.
+```bash
+terraform -chdir=infrastructure output -raw mot_de_passe_site
+```
+
+L'environnement n'existe que pendant qu'on s'en sert. En fin de séance :
+
+```bash
+bash azure/destroy.sh
+```
+
+| Commande | Rôle |
+|---|---|
+| `azure/deploy.sh` | Terraform, images, manifestes, vérification HTTPS. Relançable |
+| `azure/destroy.sh` | Supprime tout sauf le state. `--avec-state` supprime aussi le state |
+| `azure/stop.sh` et `start.sh` | Coupure courte, sans tout recréer |
+| `azure/test-pannes.sh` | Démonstration des pannes et de l'élasticité, scénario par scénario |
+
+L'API Kubernetes n'accepte que l'adresse IP de la personne qui déploie : après un changement de réseau, relancer `azure/deploy.sh`. Pour autoriser un coéquipier : `TF_VAR_ips_api_autorisees='["adresse1/32","adresse2/32"]' bash azure/deploy.sh`.
 
 ## Architecture
 
 ```
                  Internet
-                    │  http://simplmarket-<suffixe>.belgiumcentral.cloudapp.azure.com  (DNS Azure)
+                    │  https://simplmarket-<suffixe>.belgiumcentral.cloudapp.azure.com
                     ▼
-           Azure Load Balancer (IP publique, sonde de santé HTTP /ping)
-┌─ belgiumcentral ── VNet 10.0.0.0/16 ┼─────────────────────────────────────────────┐
-│ snet-aks 10.0.0.0/22   AKS (tier Free, D2as_v4 disque éphémère, zones 1-2-3, 1→2 nœuds)
-│   Ingress Traefik ─► frontend ×2 ─► api ×2..4 (HPA) ─► redis (AOF, disque ZRS)
-│                                                  worker ×1..6 (KEDA) ─┘           │
-│        NetworkPolicies Cilium : refus par défaut, seuls ces flux sont permis      │
-└───────────────────────────────────┬───────────────────────────────────────────────┘
+           Azure Load Balancer (sonde HTTP /ping) ── ports 80 et 443 uniquement
+┌─ belgiumcentral ─ VNet 10.0.0.0/16 ─────────────────────────────────────────────┐
+│ snet-aks 10.0.0.0/22 + NSG : seuls 80 et 443 entrent depuis Internet            │
+│ AKS Free, D2as_v4, disque éphémère, zones 1-2-3, autoscaler 1 à 2 nœuds         │
+│                                                                                 │
+│  Traefik (HTTPS, Let's Encrypt) ─► frontend ×2 (nginx, mot de passe)            │
+│                                      └─► api ×2..4 (HPA) ─► redis (AOF, ZRS)    │
+│                                          worker ×1..6 (KEDA) ─┘                 │
+│  NetworkPolicies : refus par défaut, seuls ces flux sont permis                 │
+└───────────────────────────────────┬─────────────────────────────────────────────┘
                  peering VNet privé │ 5432/TLS (réseau Azure, jamais Internet)
-┌─ francecentral ── VNet 10.2.0.0/16┴───────────────────────────────────────────────┐
-│ snet-db 10.2.0.0/24  NSG : 5432 depuis snet-aks uniquement, le reste refusé       │
-│   PostgreSQL flexible B1ms, SANS IP publique, sauvegardes 7 j                      │
-└───────────────────────────────────────────────────────────────────────────────────┘
-   Zone DNS privée agence-db.postgres.database.azure.com reliée aux deux VNet
-   ACR Basic (images versionnées)      Key Vault (secrets, lus par l'identité managée d'AKS)
-   Budget avec alertes à 50 / 80 / 100 %       Tags projet / owner sur toutes les ressources
+┌─ francecentral ─ VNet 10.2.0.0/16 ┴─────────────────────────────────────────────┐
+│ snet-db 10.2.0.0/24 + NSG : 5432 depuis snet-aks uniquement, le reste refusé    │
+│ PostgreSQL flexible B1ms, sans IP publique, zone DNS privée, sauvegardes 7 j    │
+└─────────────────────────────────────────────────────────────────────────────────┘
+  ACR Basic (images versionnées par commit)    Key Vault (secrets, RBAC)
+  Blob privé du state Terraform                Budget avec alertes à 50, 80 et 100 %
 ```
 
-| Fichier | Rôle |
+| Dossier | Contenu |
 |---|---|
-| `azure/config.sh` | Noms, région, tailles, quotas |
-| `azure/deploy.sh` | Infrastructure + images + manifestes |
-| `azure/build-images.sh` | Images : ACR Tasks, sinon Docker local, sinon Kaniko dans AKS |
-| `k8s/00` à `k8s/03` | Namespace (Pod Security), ConfigMap, secrets Key Vault (CSI), StorageClass ZRS |
-| `k8s/10` à `k8s/50` | Redis, api, worker, frontend, contrôleur Traefik, Ingress |
-| `azure/pause.sh`, `stop.sh`, `start.sh`, `destroy.sh` | Maîtrise des coûts entre les séances |
-| `k8s/60` à `k8s/80` | HPA + KEDA, PodDisruptionBudgets, NetworkPolicies |
+| `infrastructure/` | `provider.tf`, `backend.tf`, `variables.tf`, `main.tf`, `outputs.tf` |
+| `infrastructure/modules/` | `network`, `storage` (ACR, PostgreSQL), `compute` (AKS), `secrets` (Key Vault) |
+| `infrastructure/bootstrap/` | Le Blob du state : il doit exister avant le reste |
+| `k8s/` | Namespace, secrets, Redis, API, workers, frontend, Traefik, autoscaling, PDB, NetworkPolicies |
+| `azure/` | Scripts de déploiement et de démonstration |
+| `.github/workflows/ci.yml` | Validation automatique |
 
 ## Les cours appliqués
 
-**Introduction au cloud (cours 1)**
-- *Libre-service à la demande* : une commande crée tout l'environnement.
-- *Élasticité* : la capacité suit la charge sur trois niveaux, détaillés plus bas.
-- *Service mesuré* : un budget avec alertes, et des tags `projet`/`owner` pour retrouver les coûts.
-- *Modèles de service* : PaaS là où Azure gère mieux que nous (PostgreSQL, ACR, Key Vault, plan de contrôle AKS), conteneurs pour le code.
-- **Choix de la région** : Azure for Students autorise 5 régions. Pour choisir, on a vérifié dans chacune les tailles de VM autorisées *et* le quota de leur famille :
+### Cours 1 : introduction au cloud
 
-  | Région | Petite VM autorisée avec quota | Zones |
-  |---|---|---|
-  | francecentral | aucune (seulement des v7, quota 0) | aucune pour cet abonnement |
-  | **belgiumcentral** | **D2as_v4**, D2s_v4, DS2_v2… (4 vCPU) | **1, 2, 3** |
-  | austriaeast | seulement des « Promo » v2, plus chères | 1, 2, 3 |
-  | italynorth, switzerlandnorth | aucune | – |
+| Notion | Dans le projet |
+|---|---|
+| Libre-service à la demande | Une commande crée tout l'environnement |
+| Élasticité | HPA, KEDA et autoscaler de nœuds, testés (voir plus bas) |
+| Service mesuré | Budget avec alertes par e-mail, tags `projet`, `owner`, `gere_par` |
+| Responsabilité partagée | PaaS où Azure gère mieux que nous (PostgreSQL, ACR, Key Vault, plan de contrôle AKS), conteneurs pour le code |
+| Organisation Azure | Abonnement, groupes de ressources (`rg-simplmarket`, `rg-simplmarket-tfstate`), ressources |
+| Régions autorisées | Vérifiées sur les 5 régions de l'abonnement étudiant, voir ci-dessous |
 
-  On retient `belgiumcentral`, voisine de la France (latence équivalente), avec 3 zones de disponibilité.
+Choix des régions, après avoir croisé les tailles de VM autorisées et les quotas de chaque famille :
 
-**Stockage (cours 2)**
-- *Durabilité* : sauvegardes PostgreSQL automatiques sur 7 jours, avec restauration à un instant donné.
-- *Redondance* : la file Redis est sur un disque **ZRS** (répliqué dans 3 zones). Si Redis redémarre dans une autre zone, il retrouve ses données.
-- Stockage PostgreSQL à croissance automatique : pas d'arrêt si le disque se remplit.
+| Région | Petite VM autorisée avec quota | PostgreSQL Burstable | Zones |
+|---|---|---|---|
+| **belgiumcentral** | **D2as_v4**, D2s_v4, DS2_v2… (4 vCPU) | pas de capacité | **1, 2, 3** |
+| **francecentral** | aucune (seulement des v7, quota 0) | **disponible** | aucune pour cet abonnement |
+| austriaeast | seulement des « Promo » v2, plus chères | disponible | 1, 2, 3 |
+| italynorth, switzerlandnorth | aucune | non testé | – |
 
-**Calcul (cours 3)**
-- Conteneurs : une image par composant, taguée par version (`v1`, `v2`…, jamais `latest`). Azure for Students refuse ACR Tasks (builds dans Azure). `azure/build-images.sh` construit donc avec Docker en local s'il est disponible (`docker build / tag / push`, comme au TP 3), sinon **avec Kaniko dans le cluster AKS** : le code source est envoyé à un pod qui construit l'image sans démon Docker et la pousse dans l'ACR avec un jeton temporaire. Le déploiement ne dépend ainsi d'aucun outil installé sur le poste. En CI, GitHub Actions construit sur les machines de GitHub.
-- Taille de VM : on aurait pris la série **B (burstable)**, faite pour une charge faible avec des pics et la moins chère, mais l'abonnement étudiant ne l'autorise dans aucune de ses régions. On prend donc **D2as_v4** (usage général, 2 vCPU AMD, 8 Go), la moins chère des tailles permises. Ses 8 Go laissent de la place pour Prometheus/Grafana sur un seul nœud.
-- **Disque système éphémère** : il est placé sur le cache local de la VM, ce qui le rend gratuit et plus rapide. Par défaut, AKS met un disque Premium de 128 Go à ~22 $/mois par nœud. Les nœuds ne gardent aucun état, puisque tout est dans PostgreSQL, Redis (disque ZRS) et l'ACR.
-- **Un seul nœud hors pics** : on a mesuré les réservations CPU. Le nginx de l'extension « app routing » d'AKS réservait 500m de CPU à lui seul (non modifiable), plus que toute l'application (210m), et obligeait à garder 2 nœuds. On l'a remplacé par **Traefik** (50m), qui tient sur 1 nœud. Le 2ᵉ nœud ne s'allume que pendant les pics (autoscaler).
-- **Réservations mémoire** : AKS réserve de la mémoire en proportion du nombre de pods possibles par nœud (250 par défaut). Avec `--max-pods 60`, qui suffit largement, environ 1 Go de plus reste disponible pour l'application, ce qui retarde l'ajout d'un 2ᵉ nœud.
-- **Autoscaler réglé pour l'économie** : un nœud inutile est rendu au bout de 5 min au lieu de 10.
-- *Mise à l'échelle horizontale* sur les critères vus en cours : CPU pour l'api, longueur de file pour les workers.
-- **Paiement à l'usage poussé au bout** : l'environnement entier se recrée en ~15 min. PostgreSQL et AKS, les deux étapes longues, sont créés en parallèle. On le supprime donc après chaque séance au lieu de le laisser tourner.
+D'où l'application en Belgique et la base en France, reliées par un peering.
 
-**Réseau (cours 4)**
-- **VNet** avec un sous-réseau par niveau (application / données). Les deux niveaux sont dans deux régions : `belgiumcentral` n'avait plus de capacité PostgreSQL Burstable (B1ms et B2s refusés dans les 3 zones), alors on a placé la base en `francecentral`. Un **peering VNet** relie les deux réseaux par le réseau privé d'Azure. Coût quasi nul (~0,02 $/Go), quelques ms de latence, et la base est dans un autre datacenter que l'application.
-- **NSG** sur le sous-réseau de la base : port 5432 accepté depuis le sous-réseau AKS seulement, tout le reste refusé.
-- **Moindre privilège** dans le cluster : NetworkPolicies `Internet → Ingress → frontend → api → redis` et `worker → redis`, tout le reste refusé.
-- **Base jamais exposée à Internet** : PostgreSQL n'a pas d'IP publique et son nom est résolu par une zone DNS privée.
-- **Load balancer + sondes de santé** : Azure LB (L4, sonde HTTP `/ping` sur Traefik) puis Ingress Traefik (L7). Côté application : `startupProbe`, `livenessProbe /health` (redémarre le pod) et `readinessProbe /ready` (retire le pod du trafic si la base ou Redis ne répond plus).
-- **DNS** : un nom `*.cloudapp.azure.com` plutôt qu'une IP brute.
-- **Cache / CDN** : les fichiers produits par Vite ont une empreinte dans leur nom (URL versionnées), nginx les sert avec `Cache-Control: immutable` pendant un an, et `index.html` n'est jamais mis en cache.
+### Cours 2 : stockage
 
-**Sécurité**
-- Les secrets ne sont ni dans le code, ni dans Git, ni dans les manifestes : ils sont dans **Key Vault** (mode RBAC). AKS les lit avec une identité managée en **lecture seule**, avec rotation automatique.
-- ACR sans compte admin : AKS tire les images avec son identité (`--attach-acr`).
-- Conteneurs non-root, système de fichiers en lecture seule, capacités Linux retirées, `seccomp`, Pod Security « baseline ».
-- TLS obligatoire vers PostgreSQL (`ssl=require`).
-- Mises à jour de sécurité automatiques : correctifs Kubernetes (`patch`) et images des nœuds (`NodeImage`).
+| Notion | Dans le projet |
+|---|---|
+| Bloc, fichier, objet | Bloc : disques de PostgreSQL, Redis et Traefik. Objet : Blob du state, images de l'ACR |
+| Durabilité et disponibilité | Sauvegardes PostgreSQL 7 jours avec restauration à un instant donné (testée), 2 réplicas de l'API |
+| Réplication | Disques Redis et Traefik en **ZRS** (3 zones), state et sauvegardes en LRS (les moins chers) |
+| Cycle de vie | Anciennes versions du state en Cool après 7 jours, supprimées après 30 |
+| Accès privé | Blob sans accès public, sans clé d'accès : uniquement l'identité Azure |
+
+### Cours 3 : calcul
+
+| Notion | Dans le projet |
+|---|---|
+| Choix du modèle | Conteneurs orchestrés (AKS), plus PaaS pour la base |
+| Taille de VM | La série B (burstable) n'est autorisée dans aucune région : D2as_v4, la moins chère permise |
+| Mise à l'échelle horizontale | CPU pour l'API, longueur de file pour les workers |
+| Modèle de prix | Paiement à l'usage, environnement supprimé entre les séances |
+| Dockerfile | Dépendances copiées d'abord pour le cache, `.dockerignore`, images sans root |
+| Registre | ACR, images taguées par commit, sans compte admin |
+
+### Cours 4 : réseau
+
+| Notion | Dans le projet |
+|---|---|
+| VNet et sous-réseaux | 2 VNet, un sous-réseau par niveau, plages sans chevauchement |
+| NSG et moindre privilège | Web seul vers `snet-aks`, 5432 seul vers `snet-db` depuis AKS, NetworkPolicies dans le cluster |
+| Base non exposée | PostgreSQL sans IP publique, nom résolu par une zone DNS privée |
+| Load balancer et sondes | Azure LB (L4) avec sonde HTTP `/ping`, Traefik (L7), sondes de vie et de disponibilité |
+| DNS | Nom `*.cloudapp.azure.com`, l'IP brute ne sert pas le site |
+| HTTPS | Certificat Let's Encrypt gratuit, HTTP redirigé vers HTTPS |
+| Cache | Fichiers à empreinte en cache un an (URL versionnées), `index.html` jamais en cache |
+| NAT Gateway | Non retenue : le load balancer gère déjà le trafic sortant, sans IP publique sur les nœuds |
+
+### Cours 5 : cloud-native
+
+| Notion | Dans le projet |
+|---|---|
+| Git | Branches `feature/`, commits courts, relecture avant fusion dans `main` |
+| CI | GitHub Actions : Terraform (`fmt`, `validate`), tests, builds, recherche de secrets |
+| Infrastructure as Code | Terraform déclaratif, modules, `terraform plan` vide après déploiement |
+| State | Blob privé et chiffré, jamais dans Git, accès par identité Azure (`use_azuread_auth`) |
+
+Les 12 facteurs :
+
+| Facteur | Dans le projet |
+|---|---|
+| I. Codebase | Un seul dépôt Git, les images portent le numéro du commit |
+| II. Dependencies | Versions épinglées (`requirements.txt`, `package-lock.json`, `.terraform.lock.hcl`) |
+| III. Config | Variables d'environnement, secrets dans Key Vault, aucun identifiant dans le code |
+| IV. Backing services | PostgreSQL, Redis et le modèle sont des adresses en configuration : Docker en local, Azure en production |
+| V. Build, release, run | Image construite, puis configuration et version appliquées par les manifestes, puis exécution |
+| VI. Processes | API et workers sans état, tout est dans PostgreSQL et Redis |
+| VII. Port binding | Chaque service expose son port (8000, 8080, 9100) |
+| VIII. Concurrency | Processus séparés, mis à l'échelle indépendamment |
+| IX. Disposability | Démarrage rapide, SIGTERM géré : une tâche interrompue est reprise |
+| X. Dev/prod parity | Mêmes images, mêmes versions de PostgreSQL et Redis en local et en production |
+| XI. Logs | Sortie standard |
+| XII. Admin processes | Tables créées au démarrage, avec un verrou pour plusieurs pods |
+
+## Sécurité
+
+| Sujet | Mesure |
+|---|---|
+| Accès au site | Mot de passe sur tout le site, API comprise, généré par Terraform |
+| Transport | HTTPS partout, TLS obligatoire vers PostgreSQL |
+| Routes internes | `/api/docs`, `/api/metrics`, `/api/ready`, `/api/health` renvoient 404 depuis Internet |
+| Secrets | Key Vault en mode RBAC, AKS en lecture seule, le frontend ne voit que le fichier des mots de passe |
+| Secrets de déploiement | `terraform.tfvars` exclu de Git, recherche automatique de secrets en CI |
+| Adresses | Aucune IP publique, e-mail ou identifiant d'abonnement dans le dépôt : lus à l'exécution |
+| Erreurs | Le détail d'une panne reste dans les journaux, jamais dans une réponse |
+| API Kubernetes | Joignable uniquement depuis l'adresse de la personne qui déploie, liste vide refusée par Terraform |
+| Conteneurs | Sans root, disque en lecture seule, capacités retirées, Pod Security « restricted » imposé |
+| Correctifs | Kubernetes (`patch`) et images des nœuds (`NodeImage`) automatiques |
+
+Limites assumées pour ce projet :
+
+- **Redis sans mot de passe** : il n'est joignable que par l'API et les workers (NetworkPolicy testée).
+- **Key Vault joignable depuis Internet**, protégé par l'authentification et les droits Azure : le limiter par IP compliquerait le déploiement éphémère.
+- **Un seul compte sur le site** : suffisant pour une démonstration.
+- **Let's Encrypt** limite à 5 certificats identiques par semaine, et chaque `destroy.sh` suivi de `deploy.sh` en consomme un. Au-delà, le site s'affiche avec une alerte de certificat. Pour une soutenance : déployer à l'avance, puis utiliser `stop.sh` et `start.sh`, qui gardent le certificat.
 
 ## Élasticité
 
 | Niveau | Mécanisme | Plage | Déclencheur |
 |---|---|---|---|
-| api | HPA | 2 → 4 pods | CPU > 70 % |
-| worker | KEDA (scaler PostgreSQL) | 1 → 6 pods | tâches `en_attente` + `en_cours` / 5 |
-| nœuds | Cluster autoscaler AKS | 1 → 2 VM | pods qui n'ont plus de place |
+| API | HPA | 2 à 4 pods | CPU > 70 % |
+| Workers | KEDA (scaler PostgreSQL) | 1 à 6 pods | tâches `en_attente` + `en_cours`, divisées par 5 |
+| Nœuds | Cluster autoscaler | 1 à 2 VM | pods qui n'ont plus de place |
 
-Pourquoi 6 workers au maximum (et non 10) : PostgreSQL B1ms accepte **50 connexions**, et chaque worker en ouvre jusqu'à 5 (`JOBS_PAR_WORKER`). 6 × 5 plus l'api restent en dessous. De plus, le quota étudiant (4 vCPU pour la famille DASv4) limite le cluster à 2 nœuds. Pour aller au-delà, il faudrait PostgreSQL General Purpose (pooler PgBouncer intégré) et une hausse de quota.
+Pourquoi 6 workers au maximum : PostgreSQL B1ms accepte 50 connexions et chaque worker en ouvre jusqu'à 5. Le quota de l'abonnement limite aussi le cluster à 2 nœuds.
 
-## Scénarios de panne
+## Pannes et élasticité testées
 
-| Panne | Ce qui se passe | Démo |
+Mesures des 2 et 3 novembre 2026 sur le cluster réel, reproductibles avec `bash azure/test-pannes.sh <scénario>`. Les tâches de ces scénarios passent par le générateur simulé pour ne consommer aucun quota. Un scénario interrompu remet le cluster en état à sa sortie, et `retablir` le fait à la main.
+
+| Situation | Scénario | Résultat mesuré |
 |---|---|---|
-| Worker arrêté proprement (mise à jour, réduction d'échelle) | SIGTERM : ARQ remet la tâche en file, un autre worker reprend à la dernière étape enregistrée. Pas de double appel à Claude. | `test-pannes.sh worker` |
-| Worker tué brutalement / nœud perdu | La tâche est reprise après `JOB_TIMEOUT` + 10 s (mettre `JOB_TIMEOUT=60` pour la démo). | `test-pannes.sh worker-brutal` |
-| Pod api tué | Le 2e réplica sert le trafic, le pod est recréé. | `test-pannes.sh api` |
-| Redis redémarre | File persistée (AOF chaque seconde) sur disque ZRS : aucune tâche perdue. | `test-pannes.sh redis` |
-| Nœud indisponible / zone perdue | Pods recréés ailleurs, PDB respectés. L'autoscaler crée au besoin un nœud, dans n'importe laquelle des 3 zones. Le disque ZRS de Redis peut être rattaché dans chacune. | `test-pannes.sh noeud` |
-| PostgreSQL injoignable | `/ready` répond 503 : le pod sort de l'équilibrage sans être tué, puis revient tout seul. | — |
-| Mise à jour défectueuse | Rolling update `maxUnavailable: 0` : les anciens pods restent tant que les nouveaux ne sont pas prêts. Retour arrière : `kubectl -n simplmarket rollout undo deploy/api`. | — |
-| Pic de charge | KEDA ajoute des workers, puis l'autoscaler un nœud. Tout redescend 2 min après le pic. | `test-pannes.sh charge` |
-| Perte de données / erreur humaine | Restauration PostgreSQL à un instant donné (`az postgres flexible-server restore`). | — |
-| Dépassement de budget | Alertes e-mail à 50 / 80 / 100 % du budget mensuel. | — |
+| Pic de 60 tâches | `charge` | KEDA monte à 6 workers, 60 tâches sur 60 terminées, retour à 1 worker 4 à 5 min après la dernière |
+| Charge CPU sur l'API | `hpa` | De 2 à 4 pods en un peu plus de 2 min, 5 réponses 200 sur 5, retour à 2 pods en 6 min 30 |
+| Plus de place sur le nœud | `ajout-noeud` | 2ᵉ nœud en 1 min, rendu 10 min après la fin du besoin, aucun échec du site (une requête toutes les 20 s) |
+| Worker arrêté en plein travail (SIGTERM) | `worker` | 5 tâches reprises par un autre worker, 20 sur 20 terminées |
+| Worker tué net (mémoire dépassée, `OOMKilled`) | `worker-brutal` | 5 tâches reprises après environ 70 s (`JOB_TIMEOUT` + 10 s), 10 sur 10 terminées |
+| Redis redémarré, tâches en attente | `redis` | 97 clés avant et après, les 15 tâches terminées |
+| Pod d'API supprimé | `api` | 15 réponses 200 sur 15 |
+| Version qui ne démarre pas | `maj-ratee` | Les anciens pods continuent de servir (5 réponses 200 sur 5), retour arrière réussi |
+| Perte de l'unique nœud (vidage) | `noeud` | Coupure d'environ 111 s, nouveau nœud créé seul, certificat conservé, 10 réponses 200 sur 10 ensuite |
+| PostgreSQL arrêté | `base` | L'API sort de l'équilibrage sans redémarrer, erreur 504 immédiate, 5 réponses 200 sur 5 après la relance |
+| Retour à un état passé de la base | `sauvegarde` | Copie restaurée à l'instant choisi : 62 tâches, alors que la base en contenait 67 |
 
-## Coûts (prix officiels Azure, paiement à l'usage)
+| Opération | Résultat mesuré |
+|---|---|
+| `destroy.sh` | 7 min, 31 ressources supprimées, seul le groupe du state reste (avec `NetworkWatcherRG`, créé par Azure) |
+| `deploy.sh` depuis zéro | 15 min, 31 ressources créées |
+| Agents réels après ce déploiement | Audit SEO en 19 s et post LinkedIn en 10 s, du premier coup |
+| `stop.sh` puis `start.sh` | Arrêt en 2 min, reprise en 7 min sur un nouveau nœud, certificat conservé, `terraform plan` vide |
+| Changement d'adresse IP, puis `deploy.sh` | Accès rétabli en 6 min, une seule ressource modifiée |
 
-Le principe du cloud est de payer à l'usage (cours 1 et 3). Le levier principal n'est donc pas le prix horaire, mais **le nombre d'heures allumées**.
+La coupure de 111 s est le prix d'un seul nœud hors pics : Traefik n'a qu'un réplica et doit attendre le nouveau nœud. Quand un 2ᵉ nœud existe déjà, il s'y déplace en environ 21 s (mesuré).
 
-**Allumé** :
+### Ce que ces tests ont permis de corriger
 
-| Ressource | Choix | $/heure | $/jour |
-|---|---|---|---|
-| Plan de contrôle AKS | tier Free | 0 | 0 |
-| Nœud AKS | 1 × D2as_v4 (0,104 $/h), 2ᵉ seulement pendant les pics | 0,104 | 2,50 |
-| Disque système | éphémère | 0 | 0 |
-| Load Balancer Standard + 2 IP publiques | obligatoires pour être joignable | ~0,035 | ~0,85 |
-| PostgreSQL flexible | B1ms (0,019 $/h) + 32 Go | ~0,024 | ~0,58 |
-| ACR Basic, Key Vault, zone DNS, disque Redis | | ~0,008 | ~0,20 |
-| **Total** | | **~0,17** | **~4,10** |
+| Défaut trouvé | Correction |
+|---|---|
+| Chaque redémarrage de Traefik passait `acme.json` en 660 : certificat ignoré, site en alerte jusqu'à une intervention manuelle | `fsGroupChangePolicy: OnRootMismatch` et stratégie `Recreate` |
+| Cluster bloqué à 2 nœuds après un pic, à cause d'un pod système | `skip_nodes_with_system_pods` et `skip_nodes_with_local_storage` à `false` |
+| Annotation `safe-to-evict` essayée sur Traefik : elle bloquait à son tour le retour à 1 nœud | Retirée : une coupure de 21 s coûte moins cher qu'un nœud allumé en permanence |
+| Scénario interrompu : worker resté en simulé, donc de faux livrables | Remise en état automatique à la sortie |
+| Requêtes bloquées quand la base est coupée | `proxy_connect_timeout 3s` : erreur 504 immédiate |
+| `terraform plan` non vide juste après un déploiement | Point de service ajouté par Azure déclaré dans le code |
 
-Avant optimisation, il fallait **~8 $/jour** : 2 nœuds imposés par le nginx managé, et des disques Premium de 128 Go.
+Trouvé en relisant `destroy.sh` : une liste vide d'adresses, valeur par défaut, ouvrait l'API Kubernetes à tout Internet. Terraform la refuse désormais (vérifié).
 
-**Éteint, selon la durée de la pause** :
+### Ce qui n'a pas été testé
 
-| Mode | Ce qui reste facturé | Coût | Reprise |
-|---|---|---|---|
-| `stop.sh` | load balancer, IP, stockage, ACR | ~1 $/jour | `start.sh`, ~5 min |
-| `pause.sh` | stockage PostgreSQL, ACR | ~0,30 $/jour | `deploy.sh`, ~10 min |
-| **`destroy.sh` (recommandé)** | **rien** | **0 $** | `deploy.sh`, ~15 min |
-
-Exemple : 9 séances de 3 h, avec `destroy.sh` après chaque séance, reviennent à 27 h × 0,17 $ ≈ **5 $ pour tout le projet**, sur 100 $ de crédits. Le budget d'alerte est réglé à 10 $/mois, pour être prévenu dès 5 $ si un environnement a été oublié allumé.
-
-**Choix de la VM, vérifié de façon exhaustive** : on a croisé, dans les 5 régions autorisées, toutes les tailles sans restriction (≥ 2 vCPU et ≥ 4 Go, minimum d'AKS), le quota disponible et les prix officiels. Aucune série B ni VM ARM n'est autorisée sur l'abonnement. La moins chère possible est D2as_v4 en `belgiumcentral`, à 0,104 $/h.
-
-Pourquoi ce n'est pas « presque gratuit » comme une petite VM d'offre gratuite : un cluster Kubernetes managé demande au moins un nœud allumé et un load balancer. Sur AWS, EKS facture même 0,10 $/h rien que pour le plan de contrôle, alors que le tier Free d'AKS l'offre. Une plateforme serverless (Azure Container Apps, qui s'arrête à zéro sans trafic) serait quasi gratuite au repos, mais le projet impose AKS.
-
-**Volontairement non retenus (coût / bénéfice pour ce projet)**
-
-| Option | Surcoût ≈ | Ce qu'elle apporterait |
-|---|---|---|
-| AKS tier Standard | +73 $/mois | SLA 99,95 % du plan de contrôle |
-| PostgreSQL HA multi-zones (General Purpose) | +130 $/mois | Bascule automatique de la base en cas de perte d'une zone |
-| Azure Cache for Redis | +15 $/mois | Redis managé et répliqué |
-| Azure Front Door (CDN + WAF) | +35 $/mois | Cache mondial, HTTPS managé, pare-feu applicatif |
-| Container Insights / Log Analytics | facturé au Go ingéré | Logs centralisés. Remplacé par Prometheus + Grafana dans le cluster |
-| Nœuds Spot pour les workers | quota Spot limité sur l'abonnement étudiant, et un 2e pool de nœuds dépasserait le quota vCPU | −60 à −90 % sur le calcul des workers, qui tolèrent l'interruption |
+- Une vraie panne de VM ou de zone : le scénario `noeud` la simule par un vidage.
+- Un nouveau cycle complet depuis zéro après la déclaration du point de service : le plan vide est vérifié sur le cluster en place.
+- Le changement de clé Gemini sur le cluster.
+- L'affichage du site dans un navigateur (invite de mot de passe, CSP).
+- La CI sur GitHub.
 
 ## Les agents IA (Gemini)
 
@@ -175,19 +242,76 @@ Les agents appellent **`gemini-3.5-flash-lite`** avec une clé sur l'**offre gra
 | Lecture d'une URL donnée dans la demande (ex. audit SEO) | Oui |
 | Recherche Google | **Non** : refusée pour les modèles Gemini 3 (erreur 429) |
 
-D'où le réglage `RECHERCHE_WEB: "false"` dans `k8s/01-configmap.yaml`. Les agents travaillent alors sans recherche, avec la consigne de ne pas inventer de source, de lien ni de chiffre récent, et de signaler ce qui reste à vérifier. L'agent Veille marché est le plus limité : il ne peut pas suivre l'actualité. Chaque livrable concerné commence par un avertissement ajouté par le code, pour que la relecture ne puisse pas le retirer. Quand une demande contient une URL, le code demande à Gemini de lire la page d'abord, et la section « Sources » liste les pages réellement récupérées (ou signale une page non lue).
+D'où le réglage `RECHERCHE_WEB: "false"` dans `k8s/01-configmap.yaml`. Les agents travaillent alors sans recherche, avec la consigne de ne pas inventer de source, de lien ni de chiffre récent. Chaque livrable concerné commence par un avertissement ajouté par le code, pour que la relecture ne puisse pas le retirer. Quand une demande contient une URL, le code demande à Gemini de lire la page d'abord, et la section « Sources » liste les pages réellement récupérées. L'agent Veille marché est le plus limité : il ne peut pas suivre l'actualité.
 
-Pour avoir la recherche Google : activer la facturation sur le projet Google de la clé, puis passer `RECHERCHE_WEB` à `"true"` et relancer `deploy.sh`. Tarifs Google en novembre 2026 pour ce modèle : 0,30 $ par million de jetons en entrée, 2,50 $ en sortie, 5 000 recherches gratuites par mois puis 14 $ les 1 000. Sur l'offre gratuite, `gemini-2.5-flash` fait de la recherche Google (limite annoncée : 500 requêtes par jour), mais il a refusé la recherche et la lecture d'URL combinées (erreur 429), ce qui bloque l'agent SEO et l'agent Veille tels qu'ils sont configurés.
+Pour avoir la recherche Google : activer la facturation sur le projet Google de la clé, passer `RECHERCHE_WEB` à `"true"` et relancer `deploy.sh`. Tarifs Google en novembre 2026 pour ce modèle : 0,30 $ par million de jetons en entrée, 2,50 $ en sortie, 5 000 recherches gratuites par mois puis 14 $ les 1 000. Sur l'offre gratuite, `gemini-2.5-flash` fait de la recherche Google (limite annoncée : 500 requêtes par jour), mais il a refusé la recherche et la lecture d'URL combinées (erreur 429), ce qui bloque l'agent SEO et l'agent Veille tels qu'ils sont configurés.
 
-Bonnes pratiques :
-- **La clé** vit dans `azure/.state` (exclu de Git) et dans Key Vault, jamais dans le code ni les manifestes. Pour la changer : `GEMINI_API_KEY=nouvelle-clé bash azure/deploy.sh`, puis `kubectl -n simplmarket rollout restart deploy/worker`.
-- **Test de charge** : 20 tâches font environ 60 appels au modèle, ce qui dépasse les limites de l'offre gratuite. Pour la démo d'élasticité, passer d'abord en simulé : `kubectl -n simplmarket set env deploy/worker GENERATEUR=simule` (retour : `GENERATEUR-` à la place de `GENERATEUR=simule`).
+- **Changer la clé** : modifier `infrastructure/terraform.tfvars`, relancer `azure/deploy.sh`, attendre environ 2 min que Key Vault synchronise le Secret, puis `kubectl -n simplmarket rollout restart deploy/worker`.
+- **Test de charge** : 20 tâches font environ 60 appels au modèle, ce qui dépasse les limites gratuites. `azure/test-pannes.sh` passe tout seul en simulé. À la main : `kubectl -n simplmarket set env deploy/worker GENERATEUR=simule`, puis `GENERATEUR-` pour revenir.
 - **Limites de débit** : une erreur 429 ou 503 de Google n'est pas fatale. La tâche est retentée jusqu'à 5 fois, de plus en plus espacées.
+
+## Coûts (prix officiels Azure, paiement à l'usage)
+
+Le levier principal n'est pas le prix horaire, mais **le nombre d'heures allumées**.
+
+| Ressource | Choix | $/jour si allumé |
+|---|---|---|
+| Plan de contrôle AKS | tier Free | 0 |
+| Nœud AKS | 1 × D2as_v4 (0,104 $/h), le 2ᵉ seulement pendant les pics | 2,50 |
+| Disque système | éphémère | 0 |
+| Load Balancer Standard + 2 IP publiques | obligatoires pour être joignable | ~0,85 |
+| PostgreSQL flexible | B1ms (0,019 $/h) + 32 Go | ~0,58 |
+| ACR Basic, Key Vault, zone DNS, disques ZRS | | ~0,20 |
+| **Total** | | **~4,10** |
+
+| Mode | Ce qui reste facturé | Coût | Reprise |
+|---|---|---|---|
+| Allumé | tout | ~4,10 $/jour | – |
+| `azure/stop.sh` | load balancer, IP, stockage, ACR (Azure relance seul PostgreSQL après 7 jours) | ~1 $/jour | `start.sh`, ~7 min |
+| **`azure/destroy.sh` (recommandé)** | le Blob du state | quelques centimes par mois | `deploy.sh`, ~15 min |
+
+Exemple : 9 séances de 3 h, avec `destroy.sh` après chaque séance, reviennent à environ **5 $ pour tout le projet**.
+
+**Attention** : le compteur du budget Azure n'a affiché que 0,18 $ après 4 jours allumés, ce qui ne correspond pas aux prix ci-dessus. Le crédit restant se vérifie sur le portail plutôt que par les alertes.
+
+Pourquoi ce n'est pas « presque gratuit » : un cluster Kubernetes managé demande au moins un nœud allumé et un load balancer. Une plateforme serverless (Azure Container Apps) serait quasi gratuite au repos, mais le projet prévoit AKS.
+
+**Non retenus, pour le rapport coût/bénéfice de ce projet :**
+
+| Option | Surcoût ≈ | Ce qu'elle apporterait |
+|---|---|---|
+| AKS tier Standard | +73 $/mois | SLA 99,95 % du plan de contrôle |
+| PostgreSQL HA multi-zones (General Purpose) | +130 $/mois | Bascule automatique de la base |
+| Azure Cache for Redis | +15 $/mois | Redis managé et répliqué |
+| Azure Front Door | +35 $/mois | CDN mondial et pare-feu applicatif |
+| NAT Gateway | +32 $/mois | IP de sortie dédiée |
+| Container Insights | facturé au Go ingéré | Journaux centralisés |
+| Nœuds Spot | – | Inutile : AKS exige au moins un nœud système classique, et il suffit |
+
+## Workflow Git
+
+GitHub Flow : `main` reste stable, chaque changement passe par une branche `feature/` et une relecture.
+
+```bash
+git checkout -b feature/ma-modification
+git commit -m "feat: ..."          # commits courts, un sujet à la fois
+git push -u origin feature/ma-modification
+# Ouvrir une pull request : la CI doit être verte, un coéquipier relit, puis fusion dans main.
+git tag v1.1.0                     # une version par livraison
+```
+
+À configurer sur GitHub : protéger `main`, et exiger la CI et une relecture avant la fusion.
 
 ## Vérifier
 
 ```bash
 kubectl -n simplmarket get pods,hpa,scaledobject,ingress,pdb
 kubectl -n simplmarket logs -l app=worker -f
-curl http://simplmarket-<suffixe>.belgiumcentral.cloudapp.azure.com/api/ready
+bash azure/test-pannes.sh etat
 ```
+
+## Reste à faire
+
+- **Prometheus + Grafana** : partie de Mokhmad. Les NetworkPolicies autorisent déjà le namespace `monitoring`. Le nœud a 85 % de son CPU réservé : dimensionner petit pour ne pas forcer un 2ᵉ nœud permanent.
+- **Déploiement continu** : partie de Mokhmad. L'API Kubernetes n'accepte que l'adresse de la personne qui déploie, donc GitHub Actions devra passer par `az aks command invoke`, et le cluster devra être allumé.
+- **Pousser le dépôt sur GitHub** : la CI n'a encore jamais tourné sur GitHub. Les étapes Terraform, tests et build ont été exécutées en local ; le build Docker et Gitleaks le seront au premier envoi.
