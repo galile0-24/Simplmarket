@@ -17,6 +17,9 @@ class Agent:
     exemples: tuple[str, ...] = ()
     # Mots qui orientent le superviseur en mode simulé.
     mots_cles: tuple[str, ...] = field(default=(), repr=False)
+    # Fiche du joueur : ce que fait l'agent, et ses objectifs de départ (roadmap modifiable ensuite).
+    missions: tuple[str, ...] = ()
+    objectifs: tuple[str, ...] = ()
 
 
 AGENTS: dict[str, Agent] = {
@@ -38,6 +41,12 @@ AGENTS: dict[str, Agent] = {
                 "Écris la newsletter mensuelle de novembre pour nos clients",
             ),
             mots_cles=("article", "blog", "newsletter", "rédige", "écris", "email", "texte"),
+            missions=("Rédiger articles de blog, newsletters et emails dans la voix de la marque",
+                "Structurer chaque texte : titre, accroche, intertitres, appel à l'action",
+                "Vérifier les faits récents par une recherche web"),
+            objectifs=("Définir les 5 piliers éditoriaux de la marque",
+                "Rédiger la newsletter du mois",
+                "Publier 2 articles de blog par mois"),
         ),
         Agent(
             cle="seo",
@@ -56,6 +65,12 @@ AGENTS: dict[str, Agent] = {
                 "Trouve 10 opportunités de mots-clés pour un logiciel de paie",
             ),
             mots_cles=("seo", "audit", "référencement", "search console", "http"),
+            missions=("Auditer une page : title, meta description, Hn, contenu, maillage",
+                "Repérer les mots-clés et les contenus des concurrents",
+                "Livrer un score et des correctifs classés par priorité"),
+            objectifs=("Auditer la page d'accueil du site",
+                "Établir la liste des 20 mots-clés prioritaires",
+                "Corriger les title et meta description des pages clés"),
         ),
         Agent(
             cle="ads",
@@ -74,6 +89,12 @@ AGENTS: dict[str, Agent] = {
                 "Propose 5 variantes d'annonces LinkedIn pour recruter des commerciaux",
             ),
             mots_cles=("ads", "campagne", "annonce", "publicité", "budget", "roas", "cpc", "sponsoris", "enchère"),
+            missions=("Concevoir des campagnes Google, Meta et LinkedIn Ads",
+                "Écrire des variantes d'annonces dans les limites de chaque plateforme",
+                "Répartir le budget et planifier les tests A/B"),
+            objectifs=("Préparer la campagne Google Ads de lancement",
+                "Définir les KPI et le coût par lead cible",
+                "Lancer un premier test A/B sur les annonces"),
         ),
         Agent(
             cle="veille",
@@ -91,6 +112,12 @@ AGENTS: dict[str, Agent] = {
                 "Quelles sont les tendances du marketing B2B ce trimestre ?",
             ),
             mots_cles=("concurren", "veille", "tendance", "marché", "actualité", "benchmark"),
+            missions=("Suivre les concurrents, les tendances et l'actualité du secteur",
+                "Comparer les concurrents dans un tableau",
+                "Citer et dater chaque source"),
+            objectifs=("Cartographier les 3 principaux concurrents",
+                "Faire une synthèse des tendances du trimestre",
+                "Mettre en place une veille mensuelle"),
         ),
         Agent(
             cle="social",
@@ -108,6 +135,12 @@ AGENTS: dict[str, Agent] = {
                 "Écris un post LinkedIn et un tweet pour annoncer notre levée de fonds",
             ),
             mots_cles=("linkedin", "instagram", "tiktok", "tweet", "post", "réseaux", "social", "calendrier"),
+            missions=("Adapter les contenus à LinkedIn, Instagram, TikTok, X et Facebook",
+                "Construire le calendrier éditorial",
+                "Proposer hashtags, idées de visuels et créneaux de publication"),
+            objectifs=("Construire le calendrier éditorial du mois",
+                "Rédiger 3 posts LinkedIn par semaine",
+                "Tester un premier format court sur Instagram ou TikTok"),
         ),
         Agent(
             cle="reporting",
@@ -124,6 +157,12 @@ AGENTS: dict[str, Agent] = {
                 "Propose le modèle de reporting hebdomadaire pour notre direction",
             ),
             mots_cles=("rapport", "reporting", "kpi", "performance", "résultats", "analyse", "chiffres"),
+            missions=("Synthétiser les KPI de tous les canaux avec leur évolution",
+                "Expliquer ce qui marche, ce qui décroche et pourquoi",
+                "Recommander 3 à 5 actions priorisées"),
+            objectifs=("Définir le modèle de reporting hebdomadaire",
+                "Choisir les KPI suivis par la direction",
+                "Produire le premier bilan mensuel"),
         ),
     )
 }

@@ -14,7 +14,14 @@ server {
         return 200 "ok\n";
     }
 
+    # Les fichiers de build portent une empreinte dans leur nom : ils peuvent rester en cache.
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # index.html est revérifiée à chaque visite, pour charger la dernière version après un déploiement.
     location / {
+        add_header Cache-Control "no-cache";
         try_files $uri /index.html;
     }
 }

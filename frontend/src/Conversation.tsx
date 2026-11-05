@@ -3,19 +3,28 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, estActif, type ChoixAgent, type Job } from "./api";
-import { COURTS_AGENTS, IconeAgent, NOMS_AGENTS, boutonSecondaire, couleurPod, duree } from "./ui";
+import { IconeAgent, boutonSecondaire, couleurPod, duree, useJoueurs, useNoms } from "./ui";
+
+const NOMS_FOURNISSEURS: Record<string, string> = { claude: "Claude", deepseek: "DeepSeek", gemini: "Gemini", openai: "GPT" };
 
 const CHOIX: ChoixAgent[] = ["auto", "contenu", "seo", "ads", "veille", "social", "reporting"];
 
 export default function Conversation({
   conversationId,
+  agentInitial = "auto",
+  verrouille = false,
   onCreee,
 }: {
   conversationId: string | null;
+  agentInitial?: ChoixAgent;
+  // Discussion directe avec un joueur : pas de choix d'agent.
+  verrouille?: boolean;
   onCreee: (id: string) => void;
 }) {
   const client = useQueryClient();
-  const [agent, setAgent] = useState<ChoixAgent>("auto");
+  const [agent, setAgent] = useState<ChoixAgent>(agentInitial);
+  const joueurs = useJoueurs();
+  const { noms } = useNoms();
   const agents = useQuery({ queryKey: ["agents"], queryFn: api.agents });
   const jobs = useQuery({
     queryKey: ["conversation", conversationId],
@@ -43,6 +52,7 @@ export default function Conversation({
   const occupe = envoyer.isPending || !!jobs.data?.some((j) => estActif(j.statut));
   const saisie = (
     <Saisie
+      verrouille={verrouille}
       agent={agent}
       setAgent={setAgent}
       occupe={occupe}
@@ -54,13 +64,17 @@ export default function Conversation({
   if (conversationId === null) {
     const exemples = (agent === "auto" ? agents.data : agents.data?.filter((a) => a.cle === agent)) ?? [];
     return (
-      <div className="flex flex-1 flex-col items-center overflow-y-auto px-4 pt-[14vh] pb-10">
+      <div className={`flex flex-1 flex-col items-center overflow-y-auto px-4 pb-10 ${verrouille ? "pt-8" : "pt-[14vh]"}`}>
         <div className="w-full max-w-2xl">
-          <h1 className="text-center text-3xl font-semibold tracking-tighter sm:text-4xl">
-            Que doit faire l'agence aujourd'hui ?
+          <h1
+            className={`text-center font-semibold tracking-tighter ${verrouille ? "text-2xl" : "text-3xl sm:text-4xl"}`}
+          >
+            {verrouille ? `Une mission pour ${joueurs[agent].nom} ?` : "Que doit faire l'agence aujourd'hui ?"}
           </h1>
           <p className="mt-3 text-center text-doux">
-            Six agents spécialisés : contenu, SEO, publicité, veille, réseaux sociaux et reporting.
+            {agent === "auto"
+              ? `${joueurs.auto.nom} confie votre demande au bon joueur : ${(["contenu", "seo", "ads", "veille", "social", "reporting"] as const).map((c) => joueurs[c].nom).join(", ")}.`
+              : `${joueurs[agent].nom} est sur le coup : ${joueurs[agent].devise}`}
           </p>
           <div className="mt-8">{saisie}</div>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
@@ -71,7 +85,7 @@ export default function Conversation({
                   key={ex}
                   onClick={() => envoyer.mutate(ex)}
                   disabled={envoyer.isPending}
-                  title={a.nom}
+                  title={noms[a.cle]}
                   className="max-w-full truncate rounded-full border border-bordure px-3 py-1.5 text-[13px] text-doux transition-colors hover:border-bordure-forte hover:text-texte"
                 >
                   {ex}
@@ -98,12 +112,14 @@ export default function Conversation({
 }
 
 function Saisie({
+  verrouille,
   agent,
   setAgent,
   occupe,
   onEnvoyer,
   erreur,
 }: {
+  verrouille: boolean;
   agent: ChoixAgent;
   setAgent: (a: ChoixAgent) => void;
   occupe: boolean;
@@ -111,6 +127,7 @@ function Saisie({
   erreur?: string;
 }) {
   const [texte, setTexte] = useState("");
+  const { noms, courts } = useNoms();
   const valide = texte.trim().length >= 3 && !occupe;
   const envoyer = () => {
     if (!valide) return;
@@ -134,7 +151,7 @@ function Saisie({
           className="block max-h-60 w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] outline-none placeholder:text-doux"
         />
         <div className="flex items-center gap-2 px-3 pb-3">
-          <label className="relative">
+          <label className={verrouille ? "hidden" : "relative"}>
             <span className="sr-only">Agent</span>
             <select
               value={agent}
@@ -143,14 +160,14 @@ function Saisie({
             >
               {CHOIX.map((cle) => (
                 <option key={cle} value={cle}>
-                  {cle === "auto" ? "Agent : Auto" : NOMS_AGENTS[cle]}
+                  {cle === "auto" ? `Auto · ${courts.auto} choisit` : noms[cle]}
                 </option>
               ))}
             </select>
             <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-doux">▼</span>
           </label>
-          <span className="hidden text-xs text-doux sm:inline">
-            {agent === "auto" ? "Le superviseur choisit l'agent" : `Confié à : ${COURTS_AGENTS[agent]}`}
+          <span className={`text-xs text-doux ${verrouille ? "" : "hidden sm:inline"}`}>
+            {agent === "auto" ? "Le coach choisit le joueur" : `Confié à : ${courts[agent]}`}
           </span>
           <button
             onClick={envoyer}
@@ -176,7 +193,8 @@ function Echange({ job }: { job: Job }) {
     mutationFn: () => api.approuver(job.id),
     onSuccess: () => client.invalidateQueries({ queryKey: ["conversation", job.conversation_id] }),
   });
-  const nomAgent = NOMS_AGENTS[job.agent];
+  const { noms } = useNoms();
+  const nomAgent = noms[job.agent];
 
   return (
     <div className="space-y-5">
@@ -229,6 +247,7 @@ function Echange({ job }: { job: Job }) {
                   Approuver le livrable
                 </button>
               )}
+              {job.agent === "ads" && <BoutonGoogleAds job={job} />}
             </div>
           </>
         )}
@@ -240,16 +259,49 @@ function Echange({ job }: { job: Job }) {
   );
 }
 
+/** Transforme un plan approuvé de l'agent Publicité en campagne Google Ads, créée en pause. */
+function BoutonGoogleAds({ job }: { job: Job }) {
+  const client = useQueryClient();
+  const campagnes = useQuery({ queryKey: ["campagnes-ads"], queryFn: api.campagnesAds });
+  const creer = useMutation({
+    mutationFn: () => api.creerCampagneAds(job.id),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["campagnes-ads"] }),
+  });
+  const existante = campagnes.data?.find((c) => c.job_id === job.id);
+  if (existante) {
+    return (
+      <span className="inline-flex h-8 items-center gap-1.5 text-[13px] text-doux">
+        <span className="h-1.5 w-1.5 rounded-full bg-attente" /> Campagne créée en pause dans Google Ads (onglet
+        Connexions)
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button
+        onClick={() => creer.mutate()}
+        disabled={!job.approuve || creer.isPending}
+        title={job.approuve ? "Crée la campagne en pause : vous l'activez dans Google Ads" : "Approuvez d'abord le livrable"}
+        className={`${boutonSecondaire} h-8 px-3 text-[13px]`}
+      >
+        {creer.isPending ? "Création…" : "Créer dans Google Ads (en pause)"}
+      </button>
+      {creer.error && <span className="text-[13px] text-erreur">{creer.error.message}</span>}
+    </span>
+  );
+}
+
 /** Les étapes du graphe, présentées comme un journal de build. */
 function Etapes({ job }: { job: Job }) {
   const [ouvert, setOuvert] = useState<string | null>(null);
-  const noms = ["superviseur", job.agent === "auto" ? "agent" : job.agent, "relecture"];
+  const etapes = ["superviseur", job.agent === "auto" ? "agent" : job.agent, "relecture"];
+  const { noms } = useNoms();
   const libelle = (nom: string) =>
-    nom === "superviseur" ? "Superviseur" : nom === "relecture" ? "Relecture" : NOMS_AGENTS[job.agent];
+    nom === "superviseur" ? noms.auto : nom === "relecture" ? noms.relecture : noms[job.agent];
 
   return (
     <ol className="divide-y divide-bordure overflow-hidden rounded-lg border border-bordure text-[13px]">
-      {noms.map((nom, i) => {
+      {etapes.map((nom, i) => {
         const etape = job.etapes[i];
         const enCours = !etape && estActif(job.statut) && job.etapes.length === i;
         const detail = etape && nom !== "relecture";
@@ -267,6 +319,16 @@ function Etapes({ job }: { job: Job }) {
               />
               <span className={etape || enCours ? "" : "text-doux"}>{libelle(nom)}</span>
               {enCours && <span className="text-doux">en cours…</span>}
+              {etape?.modele && (
+                <span
+                  title={etape.modele === "claude" ? "Joué par le titulaire" : "Joué par un remplaçant"}
+                  className={`rounded-full border px-1.5 py-px text-[11px] ${
+                    etape.modele === "claude" ? "border-bordure text-doux" : "border-attente/50 text-attente"
+                  }`}
+                >
+                  {etape.modele === "claude" ? "Claude" : `⇄ ${NOMS_FOURNISSEURS[etape.modele] ?? etape.modele}`}
+                </span>
+              )}
               {etape && (
                 <span className="ml-auto flex items-center gap-3 font-mono text-xs text-doux">
                   <span className="hidden items-center gap-1.5 sm:flex">

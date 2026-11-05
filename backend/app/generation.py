@@ -1,9 +1,16 @@
-"""Appels au modèle : par l'API Claude, ou simulés (gratuits) pour les tests et la démo cloud."""
+"""Appels au modèle : par l'API Claude, ou simulés (gratuits) pour les tests et la démo cloud.
+
+Claude est titulaire. DeepSeek, Gemini et GPT sont les remplaçants : on peut les faire jouer à un poste,
+et ils entrent automatiquement si le titulaire échoue.
+"""
 import asyncio
 import json
+import logging
 import re
+from collections.abc import Awaitable, Callable
 
 import anthropic
+import httpx
 
 from .agents import AGENTS
 from .config import settings
@@ -33,8 +40,101 @@ class ErreurTemporaire(Exception):
     """Erreur passagère (limite de débit, service surchargé) : la tâche sera retentée."""
 
 
+log = logging.getLogger(__name__)
+
+
 def simule() -> bool:
     return settings().generateur == "simule"
+
+
+# Le titulaire, puis les remplaçants dans l'ordre où ils entrent en jeu.
+FOURNISSEURS = {"claude": "Claude", "deepseek": "DeepSeek", "gemini": "Gemini", "openai": "GPT"}
+
+# Remplaçants : API compatibles OpenAI (adresse, réglage de la clé, réglage du modèle).
+COMPATIBLES = {
+    "deepseek": ("https://api.deepseek.com", "deepseek_api_key", "modele_deepseek"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini_api_key", "modele_gemini"),
+    "openai": ("https://api.openai.com/v1", "openai_api_key", "modele_openai"),
+}
+
+
+def disponible(fournisseur: str) -> bool:
+    """Un remplaçant sans clé reste sur le banc (en mode simulé, tout le monde peut jouer)."""
+    if simule() or fournisseur == "claude":
+        return True
+    return bool(getattr(settings(), COMPATIBLES[fournisseur][1]))
+
+
+def modele_de(fournisseur: str) -> str:
+    reglages = settings()
+    return reglages.modele if fournisseur == "claude" else getattr(reglages, COMPATIBLES[fournisseur][2])
+
+
+async def appeler_compatible(fournisseur: str, system: str, contenu: str, schema: dict | None = None) -> str:
+    """Appel à un remplaçant par l'API Chat Completions. Pas d'outils serveur : pas de recherche web."""
+    adresse, reglage_cle, _ = COMPATIBLES[fournisseur]
+    nom = FOURNISSEURS[fournisseur]
+    if schema:
+        contenu += (
+            "\n\nRéponds uniquement avec un objet JSON conforme à ce schéma, sans texte autour : "
+            + json.dumps(schema, ensure_ascii=False)
+        )
+    try:
+        async with httpx.AsyncClient(timeout=300) as client:
+            reponse = await client.post(
+                f"{adresse}/chat/completions",
+                headers={"Authorization": f"Bearer {getattr(settings(), reglage_cle)}"},
+                json={
+                    "model": modele_de(fournisseur),
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": contenu}],
+                },
+            )
+    except httpx.HTTPError as e:
+        raise ErreurTemporaire(f"{nom} injoignable : {e}") from e
+    if reponse.status_code in (408, 429) or reponse.status_code >= 500:
+        raise ErreurTemporaire(f"API {nom} ({reponse.status_code}) : {reponse.text[:300]}")
+    if reponse.status_code >= 400:
+        raise ErreurDefinitive(f"API {nom} ({reponse.status_code}) : {reponse.text[:300]}")
+    texte = (reponse.json()["choices"][0]["message"]["content"] or "").strip()
+    if schema:
+        objet = re.search(r"\{.*\}", texte, re.S)
+        texte = objet.group(0) if objet else texte
+    return texte
+
+
+async def jouer(
+    titulaire: str,
+    system: str,
+    contenu: str,
+    simulation: Callable[[], Awaitable[str]],
+    outils: tuple[str, ...] = (),
+    effort: str | None = None,
+    schema: dict | None = None,
+) -> tuple[str, str]:
+    """Fait jouer le titulaire du poste ; s'il échoue, les remplaçants disponibles entrent un par un.
+
+    Renvoie (texte, fournisseur qui a joué). Si tout le monde échoue, l'erreur du dernier est levée.
+    """
+    ordre = [titulaire, *(f for f in FOURNISSEURS if f != titulaire and disponible(f))]
+    erreur: Exception | None = None
+    for fournisseur in ordre:
+        try:
+            if simule():
+                if fournisseur == settings().panne_simulee:
+                    raise ErreurTemporaire(f"{FOURNISSEURS[fournisseur]} : panne simulée")
+                return await simulation(), fournisseur
+            if fournisseur == "claude":
+                return await appeler_claude(system, contenu, outils, effort, schema), fournisseur
+            if not disponible(fournisseur):
+                raise ErreurDefinitive(f"{FOURNISSEURS[fournisseur]} : aucune clé d'API configurée")
+            consigne = system
+            if outils:
+                consigne += " Tu n'as pas accès au web : signale clairement les informations à vérifier."
+            return await appeler_compatible(fournisseur, consigne, contenu, schema), fournisseur
+        except (ErreurTemporaire, ErreurDefinitive) as e:
+            log.warning("%s sort sur erreur (%s), entrée du remplaçant suivant", FOURNISSEURS[fournisseur], e)
+            erreur = e
+    raise erreur  # type: ignore[misc]
 
 
 async def appeler_claude(
@@ -104,17 +204,21 @@ SCHEMA_ROUTAGE = {
 }
 
 
-async def choisir_agent(demande: str, historique: str) -> tuple[str, str]:
-    """Renvoie (clé de l'agent, raison du choix)."""
-    if simule():
+async def choisir_agent(demande: str, historique: str, titulaire: str = "claude") -> tuple[str, str, str]:
+    """Renvoie (clé de l'agent, raison du choix, fournisseur qui a joué)."""
+
+    async def simulation() -> str:
         await asyncio.sleep(settings().duree_etape_simulee / 3)
         texte = demande.lower()
         scores = {cle: sum(mot in texte for mot in a.mots_cles) for cle, a in AGENTS.items()}
         cle = max(scores, key=scores.get) if max(scores.values()) else "contenu"
-        return cle, f"Mots-clés de la demande proches du périmètre de l'{AGENTS[cle].nom}."
+        raison = f"Mots-clés de la demande proches du périmètre de l'{AGENTS[cle].nom}."
+        return json.dumps({"agent": cle, "raison": raison})
 
     catalogue = "\n".join(f"- {cle} : {a.description}" for cle, a in AGENTS.items())
-    reponse = await appeler_claude(
+    reponse, fournisseur = await jouer(
+        titulaire,
+        simulation=simulation,
         system="Tu es le superviseur d'une agence marketing. Tu confies chaque demande à l'agent le plus adapté.",
         contenu=(
             f"Agents disponibles :\n{catalogue}\n\n"
@@ -124,8 +228,13 @@ async def choisir_agent(demande: str, historique: str) -> tuple[str, str]:
         effort="low",
         schema=SCHEMA_ROUTAGE,
     )
-    choix = json.loads(reponse)
-    return choix["agent"], choix["raison"]
+    try:
+        choix = json.loads(reponse)
+    except ValueError as e:
+        raise ErreurDefinitive(f"Réponse illisible du superviseur : {reponse[:200]}") from e
+    if choix.get("agent") not in AGENTS:
+        raise ErreurDefinitive(f"Agent inconnu choisi par le superviseur : {choix.get('agent')}")
+    return choix["agent"], choix["raison"], fournisseur
 
 
 # --- Agents -------------------------------------------------------------------------------------
@@ -142,23 +251,95 @@ def _consigne_agent(demande: str, contexte: str, historique: str) -> str:
     return "\n\n".join(parties)
 
 
-async def executer_agent(cle: str, demande: str, contexte: str, historique: str) -> str:
+async def executer_agent(
+    cle: str, demande: str, contexte: str, historique: str, titulaire: str = "claude", donnees: str = ""
+) -> tuple[str, str]:
+    """Renvoie (livrable, fournisseur qui a joué le poste).
+
+    « donnees » : mesures réelles collectées avant l'appel (PageSpeed, Search Console…), à exploiter en priorité.
+    """
     agent = AGENTS[cle]
-    if simule():
+
+    async def simulation() -> str:
         await asyncio.sleep(settings().duree_etape_simulee)
-        return _simuler_agent(cle, demande, contexte)
-    return await appeler_claude(
-        system=agent.consigne,
-        contenu=_consigne_agent(demande, contexte, historique),
-        outils=agent.outils,
-    )
+        livrable = _simuler_agent(cle, demande, contexte)
+        return f"## Données mesurées\n\n{donnees}\n\n{livrable}" if donnees else livrable
+
+    contenu = _consigne_agent(demande, contexte, historique)
+    if donnees:
+        contenu = (
+            "Données mesurées par les outils Google (réelles et à jour) : appuie ton livrable dessus en priorité "
+            f"et cite les chiffres.\n\n{donnees}\n\n{contenu}"
+        )
+    return await jouer(titulaire, simulation=simulation, system=agent.consigne, contenu=contenu, outils=agent.outils)
 
 
-async def relire(cle: str, demande: str, contexte: str, brouillon: str) -> str:
+SCHEMA_PLAN_ADS = {
+    "type": "object",
+    "properties": {
+        "nom": {"type": "string"},
+        "budget_quotidien_eur": {"type": "number"},
+        "url_finale": {"type": "string"},
+        "mots_cles": {"type": "array", "items": {"type": "string"}},
+        "titres": {"type": "array", "items": {"type": "string"}},
+        "descriptions": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["nom", "budget_quotidien_eur", "url_finale", "mots_cles", "titres", "descriptions"],
+    "additionalProperties": False,
+}
+
+
+async def extraire_plan_ads(demande: str, livrable: str, site: str) -> dict:
+    """Transforme le livrable de l'agent Publicité en campagne Google Ads Search prête à créer."""
     if simule():
+        return _simuler_plan_ads(demande, site)
+    texte = await appeler_claude(
+        system="Tu convertis des plans de campagne marketing en paramètres Google Ads, sans rien inventer d'autre.",
+        contenu=(
+            "À partir du plan ci-dessous, prépare une campagne Google Ads Search :\n"
+            "- nom : court et explicite ;\n"
+            "- budget_quotidien_eur : budget par jour (un budget total ou mensuel se divise par 30) ;\n"
+            f"- url_finale : la page d'atterrissage du plan, sinon le site de la marque ({site or 'inconnu'}) ;\n"
+            "- mots_cles : 5 à 20 mots-clés de recherche, sans les mots-clés négatifs ;\n"
+            "- titres : 3 à 15 titres de 30 caractères maximum, espaces compris ;\n"
+            "- descriptions : 2 à 4 descriptions de 90 caractères maximum.\n\n"
+            f"Demande initiale : {demande}\n\nPlan :\n{livrable}"
+        ),
+        effort="low",
+        schema=SCHEMA_PLAN_ADS,
+    )
+    try:
+        return json.loads(texte)
+    except ValueError as e:
+        raise ErreurDefinitive(f"Plan Google Ads illisible : {texte[:200]}") from e
+
+
+def _simuler_plan_ads(demande: str, site: str) -> dict:
+    return {
+        "nom": demande[:60].rstrip(" .") or "Campagne de lancement",
+        "budget_quotidien_eur": 30,
+        "url_finale": site if site.startswith("http") else (f"https://{site}" if site else ""),
+        "mots_cles": ["logiciel facturation pme", "facture électronique", "logiciel devis facture", "facturation en ligne"],
+        "titres": ["Facturation simple pour PME", "Essai gratuit 30 jours", "Gagnez 2 h par semaine", "Prêt en 5 minutes"],
+        "descriptions": [
+            "Créez devis et factures en quelques clics. Sans engagement, support en français.",
+            "L'outil pensé pour les PME : facture électronique conforme et relances automatiques.",
+        ],
+    }
+
+
+async def relire(
+    cle: str, demande: str, contexte: str, brouillon: str, titulaire: str = "claude"
+) -> tuple[str, str]:
+    """Renvoie (livrable relu, fournisseur qui a joué)."""
+
+    async def simulation() -> str:
         await asyncio.sleep(settings().duree_etape_simulee / 2)
         return brouillon + "\n\n---\n*Relu et validé par l'agent Relecture : ton, clarté et cohérence avec la marque.*"
-    return await appeler_claude(
+
+    return await jouer(
+        titulaire,
+        simulation=simulation,
         system=(
             "Tu es l'agent Relecture d'une agence marketing. Tu vérifies et améliores le livrable d'un autre "
             "agent : exactitude, clarté, ton de la marque, orthographe, appel à l'action. Conserve la structure "

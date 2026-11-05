@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, estActif, type Job, type Statut } from "./api";
-import { COURTS_AGENTS, PastilleStatut, boutonPrincipal, couleurPod, duree, ilYA } from "./ui";
+import { PastilleStatut, boutonPrincipal, couleurPod, duree, ilYA, useNoms } from "./ui";
 
 /** Vue de démo pour l'équipe cloud : quel pod a traité quelle étape, reprises après panne, test de charge. */
 export default function Supervision() {
@@ -63,13 +63,14 @@ export default function Supervision() {
 }
 
 function Ligne({ job }: { job: Job }) {
+  const { courts } = useNoms();
   const fin = job.etapes.at(-1);
   return (
     <li className="grid gap-x-6 gap-y-2 px-4 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_110px_minmax(0,1.2fr)_110px] sm:items-center">
       <div className="min-w-0">
         <p className="truncate font-medium">{job.demande}</p>
         <p className="mt-0.5 text-[13px] text-doux">
-          {COURTS_AGENTS[job.agent]}
+          {courts[job.agent]}
           {job.tentatives > 1 && <span> · reprise ×{job.tentatives - 1}</span>}
         </p>
       </div>

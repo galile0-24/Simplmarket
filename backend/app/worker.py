@@ -8,17 +8,20 @@ import logging
 import socket
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from arq import Retry
+from arq import Retry, cron, func
 from arq.connections import RedisSettings
 from prometheus_client import Counter, Histogram, start_http_server
 from sqlalchemy import select
 
 from .config import settings
-from .db import STATUTS_FINAUX, Job, creer_moteur, creer_sessions, initialiser
+from .db import STATUTS_FINAUX, Affectation, Job, creer_moteur, creer_sessions, initialiser
 from .generation import ErreurDefinitive, ErreurTemporaire
 from .graphe import GRAPHE
+from .benchmarks import actualiser as actualiser_benchmarks
+from .google import donnees_seo
+from .semaine import active, importer, periode
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +68,7 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
 
         chrono = {"debut": _maintenant(), "t": time.monotonic()}
 
-        async def enregistrer(nom: str, sortie: str, agent: str | None) -> None:
+        async def enregistrer(nom: str, sortie: str, agent: str | None, fournisseur: str) -> None:
             DUREE_ETAPE.labels(nom).observe(time.monotonic() - chrono["t"])
             ETAPES_EXECUTEES.labels(nom).inc()
             if agent:
@@ -73,20 +76,33 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
             # Nouvelle liste (et pas append) pour que SQLAlchemy voie le changement.
             job.etapes = [
                 *job.etapes,
-                {"nom": nom, "pod": pod, "debut": chrono["debut"], "fin": _maintenant(), "sortie": sortie},
+                {
+                    "nom": nom,
+                    "pod": pod,
+                    "debut": chrono["debut"],
+                    "fin": _maintenant(),
+                    "sortie": sortie,
+                    "modele": fournisseur,
+                },
             ]
             await session.commit()
             chrono.update(debut=_maintenant(), t=time.monotonic())
+
+        async def collecter(cle: str, demande: str, contexte: str) -> str:
+            return await donnees_seo(ctx["sessions"], demande, contexte) if cle == "seo" else ""
 
         etat = {
             "demande": job.demande,
             "contexte": job.contexte,
             "historique": await _historique(session, job),
             "agent": job.agent,
+            "titulaires": {a.agent: a.modele for a in await session.scalars(select(Affectation))},
             "sorties": {e["nom"]: e["sortie"] for e in job.etapes},
         }
         try:
-            final = await GRAPHE.ainvoke(etat, config={"configurable": {"enregistrer": enregistrer}})
+            final = await GRAPHE.ainvoke(
+                etat, config={"configurable": {"enregistrer": enregistrer, "donnees": collecter}}
+            )
         except ErreurTemporaire as e:
             if ctx["job_try"] < settings().max_tentatives:
                 raise Retry(defer=10 * ctx["job_try"]) from e
@@ -98,6 +114,16 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
             job.statut = "termine"
             JOBS_FINIS.labels("termine", job.agent).inc()
         await session.commit()
+
+
+async def importer_semaine(ctx: dict, forcer: bool = False) -> None:
+    """Met à jour l'équipe de la semaine (planifié chaque lundi, ou demandé depuis l'interface)."""
+    await importer(ctx["sessions"], forcer=forcer)
+
+
+async def benchmarks(ctx: dict) -> None:
+    """Met à jour les benchmarks des modèles (planifié chaque jour)."""
+    await actualiser_benchmarks(ctx["sessions"])
 
 
 def _echouer(job: Job, message: str) -> None:
@@ -112,6 +138,11 @@ async def demarrage(ctx: dict) -> None:
     ctx["moteur"] = creer_moteur()
     await initialiser(ctx["moteur"])
     ctx["sessions"] = creer_sessions(ctx["moteur"])
+    if active():
+        # Un seul import par semaine même si plusieurs workers démarrent : l'identifiant de tâche est unique.
+        await ctx["redis"].enqueue_job("importer_semaine", _job_id=f"semaine-{periode(date.today())[1]}")
+    if settings().artificial_analysis_key:
+        await ctx["redis"].enqueue_job("benchmarks", _job_id=f"benchmarks-{date.today()}")
     log.info("Worker prêt sur %s (générateur : %s)", socket.gethostname(), settings().generateur)
 
 
@@ -120,7 +151,11 @@ async def arret(ctx: dict) -> None:
 
 
 class WorkerSettings:
-    functions = [traiter_job]
+    functions = [traiter_job, func(importer_semaine, timeout=1800, max_tries=1), func(benchmarks, max_tries=1)]
+    cron_jobs = [
+        cron(importer_semaine, weekday=0, hour=6, minute=0, timeout=1800, max_tries=1),
+        cron(benchmarks, hour=5, minute=0, max_tries=1),
+    ]
     on_startup = demarrage
     on_shutdown = arret
     redis_settings = RedisSettings.from_dsn(settings().redis_url)

@@ -19,12 +19,14 @@ class Etat(TypedDict):
     contexte: str
     historique: str
     agent: str
+    # Modèle de chaque joueur (agents, « auto », « relecture ») : claude, deepseek, gemini, openai ; absent : claude.
+    titulaires: dict[str, str]
     # Sorties des étapes déjà faites, par nom d'étape (superviseur, <agent>, relecture).
     sorties: dict[str, str]
 
 
-# enregistrer(nom de l'étape, sortie, agent choisi ou None) : persiste l'étape en base.
-Enregistreur = Callable[[str, str, str | None], Awaitable[None]]
+# enregistrer(nom de l'étape, sortie, agent choisi ou None, fournisseur qui a joué) : persiste l'étape en base.
+Enregistreur = Callable[[str, str, str | None, str], Awaitable[None]]
 
 
 def _enregistreur(config: RunnableConfig) -> Enregistreur:
@@ -35,11 +37,13 @@ async def superviseur(etat: Etat, config: RunnableConfig) -> dict:
     if "superviseur" in etat["sorties"]:
         return {}
     if etat["agent"] in AGENTS:
-        cle, raison = etat["agent"], "Agent choisi par l'utilisateur."
+        cle, raison, fournisseur = etat["agent"], "Agent choisi par l'utilisateur.", "claude"
     else:
-        cle, raison = await choisir_agent(etat["demande"], etat["historique"])
+        cle, raison, fournisseur = await choisir_agent(
+            etat["demande"], etat["historique"], etat["titulaires"].get("auto", "claude")
+        )
     sortie = f"{AGENTS[cle].nom} — {raison}"
-    await _enregistreur(config)("superviseur", sortie, cle)
+    await _enregistreur(config)("superviseur", sortie, cle, fournisseur)
     return {"agent": cle, "sorties": {**etat["sorties"], "superviseur": sortie}}
 
 
@@ -47,8 +51,13 @@ def noeud_agent(cle: str):
     async def agent(etat: Etat, config: RunnableConfig) -> dict:
         if cle in etat["sorties"]:
             return {}
-        sortie = await executer_agent(cle, etat["demande"], etat["contexte"], etat["historique"])
-        await _enregistreur(config)(cle, sortie, None)
+        # Mesures réelles propres au poste (PageSpeed et Search Console pour le SEO), fournies par le worker.
+        collecter = config["configurable"].get("donnees")
+        donnees = await collecter(cle, etat["demande"], etat["contexte"]) if collecter else ""
+        sortie, fournisseur = await executer_agent(
+            cle, etat["demande"], etat["contexte"], etat["historique"], etat["titulaires"].get(cle, "claude"), donnees
+        )
+        await _enregistreur(config)(cle, sortie, None, fournisseur)
         return {"sorties": {**etat["sorties"], cle: sortie}}
 
     return agent
@@ -58,8 +67,10 @@ async def relecture(etat: Etat, config: RunnableConfig) -> dict:
     if "relecture" in etat["sorties"]:
         return {}
     cle = etat["agent"]
-    sortie = await relire(cle, etat["demande"], etat["contexte"], etat["sorties"][cle])
-    await _enregistreur(config)("relecture", sortie, None)
+    sortie, fournisseur = await relire(
+        cle, etat["demande"], etat["contexte"], etat["sorties"][cle], etat["titulaires"].get("relecture", "claude")
+    )
+    await _enregistreur(config)("relecture", sortie, None, fournisseur)
     return {"sorties": {**etat["sorties"], "relecture": sortie}}
 
 
