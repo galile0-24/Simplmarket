@@ -1,36 +1,24 @@
 @import "tailwindcss";
 
-/* Palette monochrome, clair et sombre (suit le réglage du système). */
+/* Palette blanc et bleu : fond blanc, bleu pour ce qui agit ou est choisi (boutons, onglet actif, barres).
+   Le bleu (#1d4ed8) garde un contraste AA sur blanc, y compris pour le texte. */
 :root {
+  color-scheme: light;
   --fond: #ffffff;
-  --fond-doux: #fafafa;
-  --fond-survol: #f2f2f2;
-  --bordure: #ebebeb;
-  --bordure-forte: #d4d4d4;
-  --texte: #171717;
-  --texte-doux: #666666;
+  --fond-doux: #f0f4f9;
+  --fond-survol: #e4e9f2;
+  --bordure: #e3e7ee;
+  --bordure-forte: #cbd5e1;
+  --texte: #1f1f1f;
+  --texte-doux: #5f6368;
   --inverse: #ffffff;
+  --accent: #0b57d0;
+  --accent-fort: #0842a0;
+  --accent-doux: #d3e3fd;
   --succes: #0a8f3c;
-  --attente: #e5a000;
-  --erreur: #e5484d;
-  --info: #006bff;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fond: #0a0a0a;
-    --fond-doux: #111111;
-    --fond-survol: #1a1a1a;
-    --bordure: #262626;
-    --bordure-forte: #3a3a3a;
-    --texte: #ededed;
-    --texte-doux: #a1a1a1;
-    --inverse: #0a0a0a;
-    --succes: #3ecf6e;
-    --attente: #f5b83d;
-    --erreur: #ff6369;
-    --info: #47a8ff;
-  }
+  --attente: #d97706;
+  --erreur: #dc2626;
+  --info: #2563eb;
 }
 
 @theme inline {
@@ -46,7 +34,10 @@
   --color-attente: var(--attente);
   --color-erreur: var(--erreur);
   --color-info: var(--info);
-  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --color-accent: var(--accent);
+  --color-accent-fort: var(--accent-fort);
+  --color-accent-doux: var(--accent-doux);
+  --font-sans: "Figtree", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, monospace;
 }
 
@@ -57,8 +48,16 @@ body {
 }
 
 ::selection {
-  background: var(--texte);
+  background: var(--accent);
   color: var(--inverse);
+}
+
+/* Dégradé de la salutation de l'accueil. */
+.texte-degrade {
+  background: linear-gradient(90deg, #0b57d0 0%, #3b82f6 45%, #06b6d4 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 /* Rendu Markdown des livrables. */

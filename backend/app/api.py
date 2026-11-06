@@ -3,6 +3,7 @@
 Lancement : uvicorn app.api:app --host 0.0.0.0 --port 8000
 Aucune route n'attend les agents : elles répondent tout de suite, le worker fait le travail.
 """
+import json
 import secrets
 import socket
 import uuid
@@ -15,15 +16,21 @@ from arq.connections import RedisSettings
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from prometheus_client import Counter, make_asgi_app
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, select, text
 
 from .agents import AGENTS
 from .config import settings
-from .generation import FOURNISSEURS, ErreurDefinitive, ErreurTemporaire, disponible, extraire_plan_ads, modele_de
+from .generation import (
+    FOURNISSEURS, ErreurDefinitive, ErreurTemporaire, disponible, extraire_plan_ads, modele_de, proposer_reponse,
+)
 from .semaine import active as semaine_active
-from . import google
-from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, Job, JoueurSemaine, Marque, Objectif, Semaine, creer_moteur, creer_sessions, initialiser
+from .apercu import AGENTS_PUBLIES, Apercu, preparer
+from .consommation import collecte, enregistrer as enregistrer_consommation
+from .detection import MISSIONS_GENERIQUES, Detection, appliquer, detecter, normaliser
+from .themes import CATALOGUE, CLES_INTERNES, SECTEURS_SENSIBLES, THEME_PAR_DEFAUT, Theme
+from . import credits, diffusion, facturation, google, reseaux
+from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Publication, JoueurSemaine, Marque, Objectif, Semaine, creer_moteur, creer_sessions, initialiser
 
 POD = socket.gethostname()
 JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
@@ -188,14 +195,43 @@ class MarqueEntree(BaseModel):
     cible: str = ""
     ton: str = ""
     concurrents: str = ""
+    # Présentation facultative : seules les rubriques connues sont gardées, 2 000 caractères chacune au plus.
+    presentation: dict[str, str] = {}
+
+    @field_validator("presentation")
+    @classmethod
+    def _rubriques(cls, valeur: dict[str, str]) -> dict[str, str]:
+        return {cle: texte.strip()[:2000] for cle, texte in valeur.items() if cle in PRESENTATION and texte.strip()}
+
+
+class MissionSortie(BaseModel):
+    label: str
+    role_key: str
+    brief: str
 
 
 class MarqueSortie(MarqueEntree):
     model_config = ConfigDict(from_attributes=True)
 
+    theme_id: str = "neutral"
+    detected_sector: str = ""
+    theme_confirmed: bool = False
+    # Missions proposées par la dernière détection (liste générique tant qu'il n'y en a pas).
+    missions_suggerees: list[MissionSortie] = []
+
 
 async def _marque(session) -> Marque:
-    return await session.get(Marque, 1) or Marque(id=1, **MarqueEntree().model_dump())
+    return await session.get(Marque, 1) or Marque(
+        id=1, **MarqueEntree().model_dump(),
+        theme_id=THEME_PAR_DEFAUT, detected_sector="", theme_confirmed=False, missions_suggerees=[],
+    )
+
+
+def _sortie_marque(marque: Marque) -> MarqueSortie:
+    sortie = MarqueSortie.model_validate(marque, from_attributes=True)
+    if not sortie.missions_suggerees:
+        sortie.missions_suggerees = [MissionSortie(**m.model_dump()) for m in MISSIONS_GENERIQUES]
+    return sortie
 
 
 async def _creer(
@@ -246,6 +282,22 @@ async def lire_job(job_id: uuid.UUID, session=Depends(session_db)):
     if job is None:
         raise HTTPException(404, "Tâche introuvable")
     return job
+
+
+@app.get("/jobs/{job_id}/apercu", response_model=Apercu)
+async def apercu_job(job_id: uuid.UUID, session=Depends(session_db)):
+    """Les publications du livrable, pour les prévisualiser telles qu'elles seront postées."""
+    job = await session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "Tâche introuvable")
+    if job.statut != "termine" or not job.resultat or job.agent not in AGENTS_PUBLIES:
+        return Apercu()
+    if job.apercu is None:
+        with collecte() as appels:
+            job.apercu = (await preparer(job.agent, job.demande, job.resultat)).model_dump()
+        await enregistrer_consommation(session, appels, "aperçu", job.id)
+        await session.commit()
+    return Apercu.model_validate(job.apercu)
 
 
 @app.post("/jobs/{job_id}/approuver", response_model=JobSortie)
@@ -439,6 +491,18 @@ def _agent_connu(cle: str) -> str:
     return cle
 
 
+@app.get("/agents/{cle}/activite", response_model=list[JobSortie])
+async def activite_agent(cle: str, limite: int = 15, session=Depends(session_db)):
+    """Ce qu'un agent a fait, du plus récent au plus ancien.
+
+    « auto » (le coordinateur) et « relecture » interviennent sur toutes les missions : ils voient tout.
+    """
+    requete = select(Job).where(Job.origine == "chat").order_by(Job.cree_le.desc()).limit(min(limite, 50))
+    if cle not in ("auto", "relecture"):
+        requete = requete.where(Job.agent == _agent_connu(cle))
+    return (await session.scalars(requete)).all()
+
+
 @app.get("/agents/{cle}/objectifs", response_model=list[ObjectifSortie])
 async def lister_objectifs(cle: str, session=Depends(session_db)):
     requete = select(Objectif).where(Objectif.agent == _agent_connu(cle)).order_by(Objectif.cree_le, Objectif.titre)
@@ -472,16 +536,91 @@ async def supprimer_objectif(objectif_id: uuid.UUID, session=Depends(session_db)
     await session.commit()
 
 
+class CatalogueSortie(BaseModel):
+    themes: list[Theme]
+    defaut: str
+    sensitive_sectors: list[str]
+    # Clé de rôle des thèmes -> clé interne de l'agent (le graphe garde ses clés).
+    cles_internes: dict[str, str]
+
+
+@app.get("/themes", response_model=CatalogueSortie)
+async def lister_themes():
+    """Catalogue des habillages : seuls les intitulés, personnages et visuels changent d'un thème à l'autre."""
+    return CatalogueSortie(
+        themes=list(CATALOGUE.values()),
+        defaut=THEME_PAR_DEFAUT,
+        sensitive_sectors=SECTEURS_SENSIBLES,
+        cles_internes=CLES_INTERNES,
+    )
+
+
+class DetectionEntree(BaseModel):
+    url: str = Field(min_length=3, max_length=500)
+
+
+class DetectionSortie(Detection):
+    # Champs du profil de marque qui étaient vides et viennent d'être remplis par la détection.
+    champs_remplis: list[str] = []
+
+
+@app.post("/brand/detect-theme", response_model=DetectionSortie)
+async def detecter_theme(entree: DetectionEntree, session=Depends(session_db)):
+    """Détecte le secteur du client depuis son site et propose un thème ; complète les champs vides du profil."""
+    with collecte() as appels:
+        resultat = DetectionSortie(**(await detecter(entree.url)).model_dump())
+    await enregistrer_consommation(session, appels, "détection du site")
+    if not resultat.ok:
+        await session.commit()
+        return resultat
+    marque = await _marque(session)
+    resultat.champs_remplis = appliquer(marque, resultat, normaliser(entree.url))
+    if marque.theme_confirmed and marque.theme_id != resultat.theme_id:
+        # Le choix du client prime : le thème détecté devient une simple suggestion.
+        detecte = resultat.theme_id
+        resultat.theme_id = marque.theme_id
+        resultat.suggested_theme_id = detecte if detecte != THEME_PAR_DEFAUT else None
+        resultat.message = (
+            f"Activité détectée : {resultat.sector}. Vous avez choisi le thème "
+            f"« {CATALOGUE[marque.theme_id].label} » : il est conservé."
+            + (f" Le thème « {CATALOGUE[detecte].label} » correspondrait aussi à votre activité."
+               if resultat.suggested_theme_id else "")
+        )
+    await session.merge(marque)
+    await session.commit()
+    return resultat
+
+
+class ThemeEntree(BaseModel):
+    theme_id: str
+
+
+@app.put("/brand/theme", response_model=MarqueSortie)
+async def choisir_theme(entree: ThemeEntree, session=Depends(session_db)):
+    """Le client choisit son thème : ce choix est confirmé et une nouvelle détection ne le changera plus."""
+    if entree.theme_id not in CATALOGUE:
+        raise HTTPException(404, "Ce thème n'existe pas")
+    marque = await _marque(session)
+    marque.theme_id, marque.theme_confirmed = entree.theme_id, True
+    marque = await session.merge(marque)
+    await session.commit()
+    return _sortie_marque(marque)
+
+
 @app.get("/marque", response_model=MarqueSortie)
 async def lire_marque(session=Depends(session_db)):
-    return await _marque(session)
+    return _sortie_marque(await _marque(session))
 
 
 @app.put("/marque", response_model=MarqueSortie)
 async def enregistrer_marque(entree: MarqueEntree, session=Depends(session_db)):
-    marque = await session.merge(Marque(id=1, **entree.model_dump()))
+    # Champ par champ : le thème et les missions du profil ne sont pas dans le formulaire et restent intacts.
+    marque = await _marque(session)
+    for champ, valeur in entree.model_dump().items():
+        setattr(marque, champ, valeur)
+    marque = await session.merge(marque)
     await session.commit()
-    return marque
+    return _sortie_marque(marque)
 
 
 @app.get("/info")
@@ -667,12 +806,887 @@ async def creer_campagne_ads(job_id: uuid.UUID, session=Depends(session_db)):
     if not google.ads_configure():
         raise HTTPException(409, "Google Ads non configuré (GOOGLE_ADS_DEVELOPER_TOKEN / GOOGLE_ADS_CUSTOMER_ID)")
     jeton = await _jeton_google(session)
+    appels: list = []
     try:
-        plan = google.valider_plan(await extraire_plan_ads(job.demande, job.resultat, (await _marque(session)).site))
+        with collecte() as appels:
+            plan = google.valider_plan(await extraire_plan_ads(job.demande, job.resultat, (await _marque(session)).site))
         ressource = await google.creer_campagne(jeton, plan)
     except (google.ErreurGoogle, ErreurDefinitive, ErreurTemporaire) as e:
+        await enregistrer_consommation(session, appels, "Google Ads", job.id)
+        await session.commit()
         raise HTTPException(502, str(e)) from e
+    await enregistrer_consommation(session, appels, "Google Ads", job.id)
     campagne = CampagneAds(job_id=job.id, nom=plan["nom"], ressource=ressource, plan=plan)
     session.add(campagne)
     await session.commit()
     return CampagneSortie.model_validate(campagne, from_attributes=True)
+
+
+# --- Tableau de bord : performances et consommation d'IA ----------------------------------------
+
+
+class JourSortie(BaseModel):
+    date: date
+    missions: int = 0
+    terminees: int = 0
+    tokens: int = 0
+    cout_usd: float = 0
+
+
+class ExpertSortie(BaseModel):
+    agent: str
+    missions: int
+    terminees: int
+    approuvees: int
+    duree_moyenne: float | None
+
+
+class PosteSortie(BaseModel):
+    """Consommation regroupée par source (mission, détection…) ou par modèle."""
+
+    cle: str
+    fournisseur: str | None = None
+    appels: int
+    tokens_entree: int
+    tokens_sortie: int
+    recherches_web: int
+    cout_usd: float
+
+
+class DashboardSortie(BaseModel):
+    mode: Literal["demo", "reel"]
+    jours: int
+    missions: dict[str, float | int | None]
+    par_jour: list[JourSortie]
+    par_expert: list[ExpertSortie]
+    consommation: dict[str, float | int | None]
+    par_source: list[PosteSortie]
+    par_modele: list[PosteSortie]
+
+
+@app.get("/dashboard", response_model=DashboardSortie)
+async def tableau_de_bord(jours: int = 30, session=Depends(session_db)):
+    """Missions (hors tests de charge) et consommation d'IA sur les derniers jours."""
+    jours = max(1, min(jours, 365))
+    debut = (datetime.now(timezone.utc) - timedelta(days=jours - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    missions = (Job.origine == "chat") & (Job.cree_le >= debut)
+    termine = Job.statut == "termine"
+    duree = func.avg(func.extract("epoch", Job.maj_le - Job.cree_le)).filter(termine)
+
+    total = (await session.execute(select(
+        func.count(), func.count().filter(termine), func.count().filter(Job.statut == "echec"),
+        func.count().filter(Job.statut.in_(("en_attente", "en_cours"))), func.count().filter(Job.approuve), duree,
+    ).where(missions))).one()
+
+    par_jour = {debut.date() + timedelta(days=i): JourSortie(date=debut.date() + timedelta(days=i)) for i in range(jours)}
+    jour_job = func.date(func.timezone("UTC", Job.cree_le))
+    for d, n, t in await session.execute(
+        select(jour_job, func.count(), func.count().filter(termine)).where(missions).group_by(jour_job)
+    ):
+        if d in par_jour:
+            par_jour[d].missions, par_jour[d].terminees = n, t
+
+    periode = Consommation.cree_le >= debut
+    jour_conso = func.date(func.timezone("UTC", Consommation.cree_le))
+    for d, tokens, cout in await session.execute(
+        select(jour_conso, func.sum(Consommation.tokens_entree + Consommation.tokens_sortie),
+               func.coalesce(func.sum(Consommation.cout_usd), 0)).where(periode).group_by(jour_conso)
+    ):
+        if d in par_jour:
+            par_jour[d].tokens, par_jour[d].cout_usd = int(tokens or 0), float(cout)
+
+    experts = [
+        ExpertSortie(agent=a, missions=n, terminees=t, approuvees=ap, duree_moyenne=dm)
+        for a, n, t, ap, dm in await session.execute(
+            select(Job.agent, func.count(), func.count().filter(termine), func.count().filter(Job.approuve), duree)
+            .where(missions, Job.agent.in_(AGENTS)).group_by(Job.agent)
+        )
+    ]
+
+    async def regrouper(*colonnes) -> list[PosteSortie]:
+        lignes = await session.execute(
+            select(*colonnes, func.count(), func.sum(Consommation.tokens_entree), func.sum(Consommation.tokens_sortie),
+                   func.sum(Consommation.recherches_web), func.coalesce(func.sum(Consommation.cout_usd), 0))
+            .where(periode).group_by(*colonnes).order_by(func.coalesce(func.sum(Consommation.cout_usd), 0).desc())
+        )
+        return [
+            PosteSortie(cle=l[0], fournisseur=l[1] if len(colonnes) > 1 else None, appels=l[-5],
+                        tokens_entree=l[-4] or 0, tokens_sortie=l[-3] or 0, recherches_web=l[-2] or 0, cout_usd=float(l[-1]))
+            for l in lignes
+        ]
+
+    conso = (await session.execute(select(
+        func.count(), func.coalesce(func.sum(Consommation.tokens_entree), 0), func.coalesce(func.sum(Consommation.tokens_sortie), 0),
+        func.coalesce(func.sum(Consommation.tokens_cache), 0), func.coalesce(func.sum(Consommation.recherches_web), 0),
+        func.coalesce(func.sum(Consommation.cout_usd), 0), func.count().filter(Consommation.cout_usd.is_(None)),
+    ).where(periode))).one()
+    debut_mois = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    cout_mois = await session.scalar(
+        select(func.coalesce(func.sum(Consommation.cout_usd), 0)).where(Consommation.cree_le >= debut_mois)
+    )
+    missions_facturees, cout_missions = (await session.execute(
+        select(func.count(func.distinct(Consommation.job_id)), func.coalesce(func.sum(Consommation.cout_usd), 0))
+        .where(periode, Consommation.source == "mission")
+    )).one()
+
+    return DashboardSortie(
+        mode="demo" if settings().generateur == "simule" else "reel",
+        jours=jours,
+        missions={"total": total[0], "terminees": total[1], "echecs": total[2], "en_cours": total[3],
+                  "approuvees": total[4], "duree_moyenne": total[5]},
+        par_jour=list(par_jour.values()),
+        par_expert=experts,
+        consommation={
+            "appels": conso[0], "tokens_entree": conso[1], "tokens_sortie": conso[2], "tokens_cache": conso[3],
+            "recherches_web": conso[4], "cout_usd": float(conso[5]), "appels_sans_prix": conso[6],
+            "cout_par_mission": float(cout_missions) / missions_facturees if missions_facturees else None,
+            "cout_mois": float(cout_mois or 0), "budget_mensuel": settings().budget_mensuel_usd or None,
+        },
+        par_source=await regrouper(Consommation.source),
+        par_modele=await regrouper(Consommation.modele, Consommation.fournisseur),
+    )
+
+
+# --- Réseaux sociaux et régies : Meta (Facebook, Instagram, Meta Ads) et LinkedIn ------------------
+
+PlateformeReseau = Literal["meta", "linkedin", "tiktok"]
+Reseau = Literal["facebook", "instagram", "linkedin", "tiktok"]
+
+# Connexion de chaque compte : adresse d'autorisation et échange du code reçu au retour.
+AUTORISATIONS = {"meta": reseaux.meta_url_autorisation, "linkedin": reseaux.linkedin_url_autorisation,
+                 "tiktok": reseaux.tiktok_url_autorisation}
+ECHANGES = {"meta": reseaux.meta_echanger_code, "linkedin": reseaux.linkedin_echanger_code,
+            "tiktok": reseaux.tiktok_echanger_code}
+COMPTES = {"meta": reseaux.meta_comptes, "linkedin": reseaux.linkedin_comptes}
+
+
+def _erreur_reseau(e: Exception) -> HTTPException:
+    return HTTPException(502, str(e))
+
+
+class ReseauSortie(BaseModel):
+    plateforme: str
+    nom: str
+    # Application créée et renseignée dans .env.
+    configure: bool
+    connecte: bool = False
+    compte: str = ""
+    expire_le: datetime | None = None
+    # Comptes choisis : page, Instagram, organisation, compte publicitaire.
+    choix: dict[str, str | None] = {}
+    # Comptes disponibles pour le choix (lus en direct).
+    options: dict[str, list[dict]] = {}
+    erreur: str | None = None
+
+
+@app.get("/reseaux", response_model=list[ReseauSortie])
+async def lister_reseaux(session=Depends(session_db)):
+    sorties = []
+    for plateforme, nom in reseaux.PLATEFORMES.items():
+        sortie = ReseauSortie(plateforme=plateforme, nom=nom, configure=reseaux.configure(plateforme))
+        c = await session.get(ConnexionReseau, plateforme)
+        if c:
+            d = c.donnees
+            sortie.connecte, sortie.compte, sortie.expire_le = True, c.compte, c.expire_le
+            sortie.choix = {
+                "meta": {"page": d.get("page_nom"), "instagram": d.get("ig_nom"), "compte_pub": d.get("ad_account")},
+                "linkedin": {"organisation": d.get("organisation_nom"), "compte_pub": d.get("ad_account")},
+                "tiktok": {"compte": c.compte},
+            }[plateforme]
+            try:
+                c = await diffusion.connexion(session, plateforme)
+                # TikTok : un seul compte par connexion, rien à choisir.
+                options = await COMPTES[plateforme](c.jeton) if plateforme in COMPTES else {}
+                # Les jetons de page restent côté serveur.
+                sortie.options = {k: [{x: y for x, y in o.items() if x != "jeton"} for o in v] for k, v in options.items()}
+            except reseaux.ErreurReseau as e:
+                sortie.erreur = str(e)
+        sorties.append(sortie)
+    return sorties
+
+
+@app.get("/reseaux/{plateforme}/connexion")
+async def connecter_reseau(plateforme: PlateformeReseau, request: Request):
+    if not reseaux.configure(plateforme):
+        raise HTTPException(409, f"Application {reseaux.PLATEFORMES[plateforme]} non configurée (voir .env.example)")
+    etat = secrets.token_urlsafe(24)
+    await request.app.state.file.set(f"reseau-etat:{etat}", plateforme, ex=600)
+    return RedirectResponse(AUTORISATIONS[plateforme](etat))
+
+
+@app.get("/reseaux/{plateforme}/retour")
+async def retour_reseau(
+    plateforme: PlateformeReseau, request: Request, state: str = "", code: str = "", error: str = "",
+    session=Depends(session_db),
+):
+    interface = f"{settings().url_interface}/?reseau={{}}&plateforme={plateforme}"
+    attendu = await request.app.state.file.getdel(f"reseau-etat:{state}")
+    if error or not code or (attendu.decode() if isinstance(attendu, bytes) else attendu) != plateforme:
+        return RedirectResponse(interface.format("refus"))
+    try:
+        r = await ECHANGES[plateforme](code)
+    except reseaux.ErreurReseau:
+        return RedirectResponse(interface.format("erreur"))
+    expire = datetime.now(timezone.utc) + timedelta(seconds=r["expire_dans"]) if r.get("expire_dans") else None
+    ancienne = await session.get(ConnexionReseau, plateforme)
+    donnees = dict(ancienne.donnees) if ancienne else {}
+    if r.get("rafraichissement"):
+        donnees["rafraichissement"] = r["rafraichissement"]
+    await session.merge(ConnexionReseau(
+        plateforme=plateforme, jeton=r["jeton"], expire_le=expire, compte=r["compte"], donnees=donnees,
+    ))
+    await session.commit()
+    return RedirectResponse(interface.format("ok"))
+
+
+class ChoixCompteEntree(BaseModel):
+    page_id: str | None = None
+    organisation: str | None = None
+    compte_pub: str | None = None
+
+
+@app.put("/reseaux/{plateforme}/compte", response_model=list[ReseauSortie])
+async def choisir_compte_reseau(plateforme: PlateformeReseau, entree: ChoixCompteEntree, session=Depends(session_db)):
+    """Choix de la page Facebook (et de son Instagram), de l'organisation LinkedIn et du compte publicitaire."""
+    if plateforme not in COMPTES:
+        raise HTTPException(409, "Rien à choisir pour ce compte")
+    try:
+        c = await diffusion.connexion(session, plateforme)
+        options = await COMPTES[plateforme](c.jeton)
+    except reseaux.ErreurReseau as e:
+        raise _erreur_reseau(e) from e
+    d = dict(c.donnees)
+    if plateforme == "meta" and entree.page_id is not None:
+        page = next((p for p in options["pages"] if p["id"] == entree.page_id), None)
+        if page is None:
+            raise HTTPException(404, "Page Facebook introuvable sur ce compte")
+        ig = page.get("instagram") or {}
+        d.update(page_id=page["id"], page_nom=page["nom"], page_jeton=page["jeton"],
+                 ig_id=ig.get("id"), ig_nom=f"@{ig['username']}" if ig.get("username") else None)
+    if plateforme == "linkedin" and entree.organisation is not None:
+        org = next((o for o in options["organisations"] if o["id"] == entree.organisation), None)
+        if org is None:
+            raise HTTPException(404, "Page entreprise LinkedIn introuvable sur ce compte")
+        d.update(organisation=org["id"], organisation_nom=org["nom"])
+    if entree.compte_pub is not None:
+        if entree.compte_pub not in [a["id"] for a in options["comptes_pub"]]:
+            raise HTTPException(404, "Compte publicitaire introuvable sur ce compte")
+        d["ad_account"] = entree.compte_pub
+    c.donnees = d
+    await session.commit()
+    return await lister_reseaux(session)
+
+
+@app.delete("/reseaux/{plateforme}", status_code=204)
+async def deconnecter_reseau(plateforme: PlateformeReseau, session=Depends(session_db)):
+    await session.execute(delete(ConnexionReseau).where(ConnexionReseau.plateforme == plateforme))
+    await session.commit()
+
+
+class PublierEntree(BaseModel):
+    reseaux: list[Reseau] = Field(min_length=1)
+    # Absent : tout de suite.
+    quand: datetime | None = None
+    # Adresse publique d'une image (obligatoire pour Instagram).
+    image_url: str | None = Field(default=None, pattern=r"^https?://")
+
+
+class PublicationSortie(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    job_id: uuid.UUID
+    plateforme: str
+    texte: str
+    image_url: str
+    statut: str
+    programmee_le: datetime
+    publiee_le: datetime | None
+    lien: str
+    erreur: str | None
+
+
+@app.post("/jobs/{job_id}/publier", response_model=list[PublicationSortie], status_code=201)
+async def publier_job(job_id: uuid.UUID, entree: PublierEntree, request: Request, session=Depends(session_db)):
+    """Publie ou programme les posts d'un livrable approuvé sur les réseaux choisis."""
+    job = await session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "Tâche introuvable")
+    if not job.approuve:
+        raise HTTPException(409, "Approuvez d'abord le livrable")
+    posts = [p for p in (await apercu_job(job_id, session)).publications if p.type == "social"]
+    if not posts:
+        raise HTTPException(409, "Ce livrable ne contient pas de post à publier")
+    quand = entree.quand or datetime.now(timezone.utc)
+    if quand.tzinfo is None:
+        quand = quand.replace(tzinfo=timezone.utc)
+    if quand < datetime.now(timezone.utc) - timedelta(minutes=1):
+        raise HTTPException(422, "La date de publication est déjà passée")
+    if "instagram" in entree.reseaux and not entree.image_url:
+        raise HTTPException(422, "Instagram demande une image : ajoutez l'adresse d'une photo en ligne")
+    if "tiktok" in entree.reseaux and not entree.image_url:
+        raise HTTPException(422, "TikTok demande une vidéo ou une photo : ajoutez l'adresse d'un fichier en ligne")
+    for reseau in entree.reseaux:
+        try:
+            c = await diffusion.connexion(session, diffusion.COMPTE_DU_RESEAU[reseau])
+        except reseaux.ErreurReseau as e:
+            raise HTTPException(409, str(e)) from e
+        if not diffusion.pret_a_publier(c, reseau):
+            raise HTTPException(409, f"Choisissez le compte {diffusion.NOMS_RESEAUX[reseau]} à utiliser (onglet Connexions)")
+
+    creees = []
+    for reseau in entree.reseaux:
+        # Le post écrit pour ce réseau, sinon le premier post du livrable.
+        post = next((p for p in posts if p.plateforme == reseau), posts[0])
+        texte = "\n\n".join(filter(None, [post.texte, " ".join(f"#{h}" for h in post.hashtags)]))
+        publication = Publication(job_id=job.id, plateforme=reseau, texte=texte, image_url=entree.image_url or "",
+                                  programmee_le=quand)
+        session.add(publication)
+        creees.append(publication)
+    await session.commit()
+    for publication in creees:
+        await request.app.state.file.enqueue_job(
+            "publier", str(publication.id), _job_id=f"publication-{publication.id}", _defer_until=quand,
+        )
+    return creees
+
+
+@app.get("/publications", response_model=list[PublicationSortie])
+async def lister_publications(job_id: uuid.UUID | None = None, session=Depends(session_db)):
+    requete = select(Publication).order_by(Publication.programmee_le.desc()).limit(100)
+    if job_id:
+        requete = requete.where(Publication.job_id == job_id)
+    return (await session.scalars(requete)).all()
+
+
+@app.delete("/publications/{publication_id}", response_model=PublicationSortie)
+async def annuler_publication(publication_id: uuid.UUID, session=Depends(session_db)):
+    publication = await session.get(Publication, publication_id)
+    if publication is None:
+        raise HTTPException(404, "Publication introuvable")
+    if publication.statut != "programmee":
+        raise HTTPException(409, "Seule une publication programmée peut être annulée")
+    publication.statut = "annulee"
+    await session.commit()
+    return publication
+
+
+class CampagneReseauEntree(BaseModel):
+    plateforme: PlateformeReseau
+
+
+@app.post("/jobs/{job_id}/campagne-reseau", response_model=CampagneSortie, status_code=201)
+async def creer_campagne_reseau(job_id: uuid.UUID, entree: CampagneReseauEntree, session=Depends(session_db)):
+    """Crée sur Meta Ads (en pause) ou LinkedIn Ads (en brouillon) la campagne d'un plan approuvé."""
+    job = await session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "Tâche introuvable")
+    if job.agent != "ads" or job.statut != "termine" or not job.resultat:
+        raise HTTPException(409, "Seul un livrable terminé de l'agent Publicité peut devenir une campagne")
+    if not job.approuve:
+        raise HTTPException(409, "Approuvez d'abord le livrable")
+    marque = await _marque(session)
+    appels: list = []
+    try:
+        c = await diffusion.connexion(session, entree.plateforme)
+        if not c.donnees.get("ad_account"):
+            raise reseaux.ErreurReseau("Choisissez le compte publicitaire à utiliser (onglet Connexions).")
+        if entree.plateforme == "meta" and not c.donnees.get("page_id"):
+            raise reseaux.ErreurReseau("Choisissez la Page Facebook qui diffusera la publicité (onglet Connexions).")
+        with collecte() as appels:
+            plan = google.valider_plan(await extraire_plan_ads(job.demande, job.resultat, marque.site))
+        ressource = await (
+            reseaux.meta_creer_campagne(c.donnees, c.jeton, plan, marque.nom or "Annonceur")
+            if entree.plateforme == "meta"
+            else reseaux.linkedin_creer_campagne(c.donnees, c.jeton, plan)
+        )
+    except (reseaux.ErreurReseau, google.ErreurGoogle, ErreurDefinitive, ErreurTemporaire) as e:
+        await enregistrer_consommation(session, appels, f"{entree.plateforme} Ads", job.id)
+        await session.commit()
+        raise _erreur_reseau(e) from e
+    await enregistrer_consommation(session, appels, f"{entree.plateforme} Ads", job.id)
+    campagne = CampagneAds(job_id=job.id, plateforme=entree.plateforme, nom=plan["nom"], ressource=ressource, plan=plan)
+    session.add(campagne)
+    await session.commit()
+    return CampagneSortie.model_validate(campagne, from_attributes=True)
+
+
+class CampagneTousSortie(CampagneSortie):
+    plateforme: str
+    lien: str = ""
+
+
+@app.get("/campagnes", response_model=list[CampagneTousSortie])
+async def lister_toutes_campagnes(session=Depends(session_db)):
+    """Toutes les campagnes créées (Google, Meta, LinkedIn), avec leurs résultats quand la régie les donne."""
+    campagnes = (await session.scalars(select(CampagneAds).order_by(CampagneAds.cree_le.desc()))).all()
+    google_resultats = {c.ressource: c for c in await lister_campagnes(session)}
+    sorties = []
+    for c in campagnes:
+        sortie = CampagneTousSortie.model_validate(c, from_attributes=True)
+        if c.plateforme == "google":
+            base = google_resultats.get(c.ressource)
+            if base:
+                sortie = CampagneTousSortie(**base.model_dump(), plateforme="google",
+                                            lien=f"https://ads.google.com/aw/campaigns?campaignId={c.ressource.rsplit('/', 1)[-1]}")
+        else:
+            conn = await session.get(ConnexionReseau, c.plateforme)
+            if conn:
+                sortie.lien = reseaux.lien_campagne(c.plateforme, c.ressource, conn.donnees)
+                if c.plateforme == "meta":
+                    try:
+                        for cle, valeur in (await reseaux.meta_metriques(conn.jeton, c.ressource)).items():
+                            setattr(sortie, cle, valeur)
+                    except reseaux.ErreurReseau:
+                        pass
+                else:
+                    sortie.statut = "DRAFT"
+        sorties.append(sortie)
+    return sorties
+
+
+class StatsReseauxSortie(BaseModel):
+    plateformes: list[dict]
+    erreurs: list[str]
+
+
+@app.get("/reseaux/statistiques", response_model=StatsReseauxSortie)
+async def statistiques_reseaux(session=Depends(session_db)):
+    return await diffusion.statistiques(session)
+
+
+class ElementBoite(BaseModel):
+    plateforme: str
+    type: str
+    id: str
+    auteur: str
+    texte: str
+    date: str | None
+    contexte: str
+    lien: str | None
+    exemple: bool
+
+
+class BoiteSortie(BaseModel):
+    elements: list[ElementBoite]
+    erreurs: list[str]
+    exemples: bool
+
+
+@app.get("/boite", response_model=BoiteSortie)
+async def lire_boite(session=Depends(session_db)):
+    """Commentaires et messages de Facebook, Instagram et LinkedIn, regroupés."""
+    return await diffusion.boite(session, demo=settings().generateur == "simule")
+
+
+class ReponseEntree(BaseModel):
+    plateforme: Reseau
+    type: Literal["commentaire", "message"]
+    id: str
+    texte: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/boite/repondre", status_code=204)
+async def repondre_boite(entree: ReponseEntree, session=Depends(session_db)):
+    try:
+        await diffusion.repondre(session, entree.plateforme, entree.type, entree.id, entree.texte)
+    except reseaux.ErreurReseau as e:
+        raise _erreur_reseau(e) from e
+
+
+class SuggestionEntree(BaseModel):
+    plateforme: Reseau
+    texte: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/boite/suggestion")
+async def suggerer_reponse(entree: SuggestionEntree, session=Depends(session_db)):
+    """Réponse proposée par l'agent Réseaux sociaux, à relire avant envoi."""
+    titulaire = (await lire_affectations(session)).get("social", "claude")
+    appels: list = []
+    try:
+        with collecte() as appels:
+            texte = await proposer_reponse(entree.texte, entree.plateforme, (await _marque(session)).en_texte(), titulaire)
+    except (ErreurDefinitive, ErreurTemporaire) as e:
+        raise HTTPException(502, "La réponse n'a pas pu être proposée. Réessayez dans un instant.") from e
+    finally:
+        await enregistrer_consommation(session, appels, "boîte de réception")
+        await session.commit()
+    return {"texte": texte}
+
+
+# --- Historique : les actions prises dans le temps (frise du tableau de bord) ---------------------
+
+
+class Evenement(BaseModel):
+    date: datetime
+    # mission_confiee, livrable_pret, livrable_approuve, mission_echec, publication_programmee,
+    # publication_publiee, publication_envoyee, publication_echec, campagne_creee, compte_connecte
+    type: str
+    agent: str | None = None
+    plateforme: str | None = None
+    texte: str = ""
+    echeance: datetime | None = None
+    erreur: str | None = None
+    conversation_id: uuid.UUID | None = None
+    lien: str | None = None
+
+
+@app.get("/historique", response_model=list[Evenement])
+async def historique(jours: int = 30, session=Depends(session_db)):
+    """Ce que l'équipe et le client ont fait sur la période, du plus récent au plus ancien."""
+    debut = datetime.now(timezone.utc) - timedelta(days=max(1, min(jours, 365)))
+    evenements: list[Evenement] = []
+
+    jobs = await session.scalars(select(Job).where(Job.origine == "chat", Job.maj_le >= debut))
+    for j in jobs:
+        commun = dict(agent=j.agent, texte=j.demande[:200], conversation_id=j.conversation_id)
+        if j.cree_le >= debut:
+            evenements.append(Evenement(date=j.cree_le, type="mission_confiee", **commun))
+        if j.statut == "termine":
+            evenements.append(Evenement(date=j.maj_le, type="livrable_approuve" if j.approuve else "livrable_pret", **commun))
+        elif j.statut == "echec":
+            evenements.append(Evenement(date=j.maj_le, type="mission_echec", erreur=j.erreur, **commun))
+
+    for p in await session.scalars(select(Publication).where(Publication.cree_le >= debut)):
+        commun = dict(plateforme=p.plateforme, texte=p.texte[:200], echeance=p.programmee_le)
+        if p.programmee_le - p.cree_le > timedelta(minutes=2):
+            evenements.append(Evenement(date=p.cree_le, type="publication_programmee", **commun))
+        if p.statut in ("publiee", "envoyee"):
+            evenements.append(Evenement(date=p.publiee_le or p.programmee_le, type=f"publication_{p.statut}",
+                                        lien=p.lien or None, **commun))
+        elif p.statut == "echec":
+            evenements.append(Evenement(date=p.programmee_le, type="publication_echec", erreur=p.erreur, **commun))
+
+    for c in await session.scalars(select(CampagneAds).where(CampagneAds.cree_le >= debut)):
+        evenements.append(Evenement(date=c.cree_le, type="campagne_creee", plateforme=c.plateforme, texte=c.nom))
+
+    for c in await session.scalars(select(ConnexionReseau).where(ConnexionReseau.maj_le >= debut)):
+        evenements.append(Evenement(date=c.maj_le, type="compte_connecte", plateforme=c.plateforme, texte=c.compte))
+    google_connecte = await session.get(ConnexionGoogle, 1)
+    if google_connecte and google_connecte.maj_le >= debut:
+        evenements.append(Evenement(date=google_connecte.maj_le, type="compte_connecte", plateforme="google",
+                                    texte=google_connecte.email))
+
+    return sorted(evenements, key=lambda e: e.date, reverse=True)[:500]
+
+
+# ---------------------------------------------------------------------------
+# Crédits par modèle : solde, recharges Stripe, revenus de l'agence
+# ---------------------------------------------------------------------------
+
+class RechargeSortie(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    fournisseur: str
+    montant_eur: float
+    statut: str
+    cree_le: datetime
+    payee_le: datetime | None
+
+
+class CreditModele(BaseModel):
+    fournisseur: str
+    nom: str
+    modele: str
+    disponible: bool
+    solde_eur: float
+    reference_eur: float
+    pourcentage: int | None  # None : jamais rechargé
+    conso_30j_eur: float
+    jours_restants: int | None
+    alerte: bool
+
+
+class CreditsSortie(BaseModel):
+    facturation_active: bool
+    mode_test: bool
+    marge: float
+    packs: list[int]
+    montant_min: int
+    montant_max: int
+    modeles: list[CreditModele]
+    recharges: list[RechargeSortie]
+    revenus_recharges_eur: float
+    marge_gagnee_eur: float
+
+
+@app.get("/credits", response_model=CreditsSortie)
+async def lire_credits(session=Depends(session_db)):
+    r = settings()
+    depuis = datetime.now(timezone.utc) - timedelta(days=30)
+    soldes = {c.fournisseur: c for c in await session.scalars(select(Credit))}
+    conso = dict((await session.execute(
+        select(Consommation.fournisseur, func.coalesce(func.sum(Consommation.facture_eur), 0))
+        .where(Consommation.cree_le >= depuis).group_by(Consommation.fournisseur)
+    )).all())
+    modeles = []
+    for cle, nom in FOURNISSEURS.items():
+        c = soldes.get(cle)
+        solde, reference = (c.solde_eur, c.reference_eur) if c else (0.0, 0.0)
+        pourcentage = max(0, min(100, round(100 * solde / reference))) if reference > 0 else None
+        par_jour = float(conso.get(cle, 0)) / 30
+        modeles.append(CreditModele(
+            fournisseur=cle, nom=nom, modele=modele_de(cle), disponible=disponible(cle),
+            solde_eur=round(solde, 4), reference_eur=reference, pourcentage=pourcentage,
+            conso_30j_eur=round(float(conso.get(cle, 0)), 4),
+            jours_restants=int(max(solde, 0) / par_jour) if par_jour > 0 else None,
+            alerte=pourcentage is not None and pourcentage < credits.SEUIL_ALERTE * 100,
+        ))
+    recharges = (await session.scalars(
+        select(Recharge).where(Recharge.statut == "payee").order_by(Recharge.payee_le.desc()).limit(20))).all()
+    revenus = await session.scalar(
+        select(func.coalesce(func.sum(Recharge.montant_eur), 0)).where(Recharge.statut == "payee"))
+    # Marge : ce qui a été décompté aux clients moins le prix public des modèles (converti en euros).
+    marge = await session.scalar(select(func.coalesce(
+        func.sum(Consommation.facture_eur - Consommation.cout_usd * r.taux_usd_eur), 0
+    )).where(Consommation.facture_eur.is_not(None)))
+    return CreditsSortie(
+        facturation_active=credits.facturation_active(), mode_test=credits.mode_test(), marge=r.marge_credits,
+        packs=credits.packs(), montant_min=credits.MONTANT_MIN, montant_max=credits.MONTANT_MAX,
+        modeles=modeles, recharges=recharges,
+        revenus_recharges_eur=round(float(revenus), 2), marge_gagnee_eur=round(float(marge), 2),
+    )
+
+
+class RechargeEntree(BaseModel):
+    fournisseur: Literal["claude", "deepseek", "gemini", "openai"]
+    montant: float = Field(ge=credits.MONTANT_MIN, le=credits.MONTANT_MAX)
+
+
+@app.post("/credits/recharger")
+async def recharger(entree: RechargeEntree, session=Depends(session_db)):
+    try:
+        url = await credits.creer_paiement(session, entree.fournisseur, FOURNISSEURS[entree.fournisseur], entree.montant)
+    except credits.ErreurPaiement as e:
+        raise HTTPException(409, str(e))
+    return {"url": url}
+
+
+@app.get("/credits/verifier", response_model=RechargeSortie | None)
+async def verifier_recharge(session_id: str, session=Depends(session_db)):
+    """Au retour de Stripe : confirme le paiement tout de suite, sans attendre le webhook."""
+    if not credits.facturation_active():
+        raise HTTPException(409, "Les recharges ne sont pas activées.")
+    try:
+        return await credits.verifier_session(session, session_id)
+    except credits.ErreurPaiement as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/stripe/webhook")
+async def webhook_stripe(request: Request, session=Depends(session_db)):
+    secret = settings().stripe_webhook_secret
+    corps = await request.body()
+    if not secret or not credits.verifier_signature(corps, request.headers.get("stripe-signature", ""), secret):
+        raise HTTPException(400, "Signature invalide")
+    evenement = json.loads(corps)
+    objet = evenement.get("data", {}).get("object", {})
+    if evenement.get("type") in ("checkout.session.completed", "checkout.session.async_payment_succeeded") \
+            and objet.get("payment_status") == "paid" and (objet.get("metadata") or {}).get("recharge_id"):
+        await credits.crediter(session, uuid.UUID(objet["metadata"]["recharge_id"]), objet["id"])
+    try:
+        await facturation.evenement_stripe(session, evenement)
+    except credits.ErreurPaiement:
+        # Stripe renverra l'événement : on lui répond en erreur pour qu'il réessaie.
+        raise HTTPException(502, "Stripe injoignable")
+    return {"recu": True}
+
+
+# ---------------------------------------------------------------------------
+# Facturation après usage : vue d'ensemble, moyens de paiement, factures, alertes de budget
+# ---------------------------------------------------------------------------
+
+class CompteSortie(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    raison_sociale: str = ""
+    email: str = ""
+    adresse: str = ""
+    code_postal: str = ""
+    ville: str = ""
+    pays: str = "FR"
+    tva_intracom: str = ""
+
+
+class CompteEntree(BaseModel):
+    raison_sociale: str = Field("", max_length=200)
+    email: str = Field("", max_length=200, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    adresse: str = Field("", max_length=300)
+    code_postal: str = Field("", max_length=20)
+    ville: str = Field("", max_length=100)
+    pays: str = Field("FR", pattern=r"^[A-Z]{2}$")
+    tva_intracom: str = Field("", max_length=30)
+
+
+class LigneFacture(BaseModel):
+    fournisseur: str
+    nom: str
+    montant_ht: float
+    appels: int
+
+
+class Mois(BaseModel):
+    periode: str
+    total_eur: float
+    credit_eur: float
+    facture_eur: float
+    projection_eur: float
+    jours_ecoules: int
+    jours_mois: int
+    par_modele: dict[str, float]
+    par_service: dict[str, float]
+    lignes_facture: list[LigneFacture]
+
+
+class AlerteSortie(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    seuil_eur: float
+    par_email: bool
+    declenchee_ce_mois: bool = False
+    declenchee_le: datetime | None
+
+
+class DocumentFacture(BaseModel):
+    id: uuid.UUID
+    type: Literal["mensuelle", "recharge"]
+    numero: str
+    libelle: str
+    date: datetime
+    montant_ttc: float
+    statut: str
+    lien: str
+    pdf: str
+    erreur: str | None = None
+
+
+class FacturationSortie(BaseModel):
+    active: bool
+    mode_test: bool
+    tva: float
+    email_possible: bool
+    a_un_moyen: bool
+    compte: CompteSortie
+    mois: Mois
+    alertes: list[AlerteSortie]
+    factures: list[DocumentFacture]
+
+
+@app.get("/facturation", response_model=FacturationSortie)
+async def lire_facturation(session=Depends(session_db)):
+    r = settings()
+    maintenant = datetime.now(timezone.utc)
+    periode = facturation.periode_de(maintenant)
+    compte = await session.get(facturation.CompteFacturation, 1)
+    alertes = [
+        AlerteSortie.model_validate(a).model_copy(update={"declenchee_ce_mois": a.periode_declenchee == periode})
+        for a in await session.scalars(select(AlerteBudget).order_by(AlerteBudget.seuil_eur))
+    ]
+    documents = [
+        DocumentFacture(id=f.id, type="mensuelle", numero=f.numero, libelle=f"Consommation {f.periode[5:]}/{f.periode[:4]}",
+                        date=f.cree_le, montant_ttc=f.montant_ttc, statut=f.statut, lien=f.lien, pdf=f.pdf, erreur=f.erreur)
+        for f in await session.scalars(select(Facture).order_by(Facture.cree_le.desc()).limit(36))
+    ] + [
+        DocumentFacture(id=rc.id, type="recharge", numero="", libelle=f"Recharge {FOURNISSEURS.get(rc.fournisseur, rc.fournisseur)}",
+                        date=rc.payee_le or rc.cree_le, montant_ttc=rc.montant_eur, statut="payee", lien="",
+                        pdf=rc.facture_pdf or "")
+        for rc in await session.scalars(select(Recharge).where(Recharge.statut == "payee").order_by(Recharge.payee_le.desc()).limit(36))
+    ]
+    return FacturationSortie(
+        active=credits.facturation_active(), mode_test=credits.mode_test(), tva=r.tva,
+        email_possible=bool(r.smtp_hote), a_un_moyen=bool(compte and compte.moyen_defaut),
+        compte=CompteSortie.model_validate(compte) if compte else CompteSortie(),
+        mois=Mois(**await facturation.consommation_du_mois(session, periode)),
+        alertes=alertes, factures=sorted(documents, key=lambda d: d.date, reverse=True),
+    )
+
+
+@app.put("/facturation/compte", response_model=CompteSortie)
+async def enregistrer_compte(entree: CompteEntree, session=Depends(session_db)):
+    try:
+        return await facturation.enregistrer_compte(session, entree.model_dump())
+    except credits.ErreurPaiement as e:
+        raise HTTPException(502, str(e))
+
+
+class MoyenSortie(BaseModel):
+    id: str
+    type: Literal["carte", "sepa"]
+    libelle: str
+    derniers: str
+    expiration: str | None
+    expiree: bool = False
+    pays: str = ""
+    defaut: bool
+
+
+@app.get("/facturation/moyens", response_model=list[MoyenSortie])
+async def lister_moyens(session=Depends(session_db)):
+    try:
+        return await facturation.moyens(session)
+    except credits.ErreurPaiement as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/facturation/moyens")
+async def ajouter_moyen(type: Literal["carte", "sepa"] | None = None, session=Depends(session_db)):
+    try:
+        return {"url": await facturation.page_ajout_moyen(session, type)}
+    except credits.ErreurPaiement as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/facturation/moyens/confirmer")
+async def confirmer_moyen(session_id: str, session=Depends(session_db)):
+    if not credits.facturation_active():
+        raise HTTPException(409, "La facturation n'est pas activée.")
+    try:
+        return {"enregistre": bool(await facturation.confirmer_moyen(session, session_id))}
+    except credits.ErreurPaiement as e:
+        raise HTTPException(502, str(e))
+
+
+async def _moyen_du_compte(session, moyen: str) -> None:
+    if moyen not in {m["id"] for m in await facturation.moyens(session)}:
+        raise HTTPException(404, "Moyen de paiement introuvable")
+
+
+@app.put("/facturation/moyens/{moyen}/defaut", status_code=204)
+async def moyen_par_defaut(moyen: str, session=Depends(session_db)):
+    try:
+        await _moyen_du_compte(session, moyen)
+        await facturation.definir_defaut(session, moyen)
+    except credits.ErreurPaiement as e:
+        raise HTTPException(502, str(e))
+
+
+@app.delete("/facturation/moyens/{moyen}", status_code=204)
+async def retirer_moyen(moyen: str, session=Depends(session_db)):
+    try:
+        await _moyen_du_compte(session, moyen)
+        await facturation.retirer(session, moyen)
+    except credits.ErreurPaiement as e:
+        raise HTTPException(502, str(e))
+
+
+class AlerteEntree(BaseModel):
+    seuil_eur: float = Field(gt=0, le=100_000)
+    par_email: bool = False
+
+
+@app.post("/facturation/alertes", response_model=AlerteSortie, status_code=201)
+async def ajouter_alerte(entree: AlerteEntree, session=Depends(session_db)):
+    alerte = AlerteBudget(seuil_eur=round(entree.seuil_eur, 2), par_email=entree.par_email)
+    session.add(alerte)
+    await session.commit()
+    # Un seuil déjà dépassé ce mois-ci se déclenche tout de suite.
+    await facturation.verifier_alertes(session)
+    await session.refresh(alerte)
+    periode = facturation.periode_de(datetime.now(timezone.utc))
+    return AlerteSortie.model_validate(alerte).model_copy(update={"declenchee_ce_mois": alerte.periode_declenchee == periode})
+
+
+@app.delete("/facturation/alertes/{alerte_id}", status_code=204)
+async def supprimer_alerte(alerte_id: uuid.UUID, session=Depends(session_db)):
+    await session.execute(delete(AlerteBudget).where(AlerteBudget.id == alerte_id))
+    await session.commit()

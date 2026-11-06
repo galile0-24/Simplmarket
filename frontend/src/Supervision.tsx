@@ -26,7 +26,7 @@ export default function Supervision() {
   ];
 
   return (
-    <div className="flex-1 overflow-y-auto bg-fond-doux">
+    <div className="flex-1 overflow-y-auto bg-fond">
       <div className="mx-auto max-w-5xl space-y-6 px-4 py-10">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>

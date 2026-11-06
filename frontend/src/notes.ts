@@ -1,5 +1,4 @@
 import type { Objectif, StatsAgent } from "./api";
-import { IconeAgent, useJoueurs, type Role } from "./ui";
 
 export interface Attribut {
   cle: string;
@@ -80,68 +79,4 @@ export function cumuler(liste: StatsAgent[]): StatsAgent {
   };
 }
 
-const NIVEAUX = {
-  or: { fond: "linear-gradient(160deg, #fbeeb0 0%, #e6c35c 45%, #b8902f 100%)", encre: "#3b2a05" },
-  argent: { fond: "linear-gradient(160deg, #f8fafc 0%, #cbd5e1 50%, #8b98aa 100%)", encre: "#1e293b" },
-  bronze: { fond: "linear-gradient(160deg, #f6d2ae 0%, #c98a55 50%, #8a5530 100%)", encre: "#3b1f0a" },
-};
-
 export const niveau = (note: number) => (note >= 75 ? "or" : note >= 65 ? "argent" : "bronze");
-
-/** Carte façon FIFA Ultimate Team : note, poste, maillot, nom et six attributs. */
-export function CarteFut({
-  role,
-  notes,
-  actif,
-  fournisseur,
-  onClick,
-  className = "",
-}: {
-  role: Role;
-  notes: Notes;
-  actif?: boolean;
-  // Le modèle d'IA qui joue ce joueur (Claude, DeepSeek, Gemini, GPT), écrit sous son nom.
-  fournisseur: string;
-  onClick?: () => void;
-  className?: string;
-}) {
-  const j = useJoueurs()[role];
-  const n = NIVEAUX[niveau(notes.note)];
-  return (
-    <button
-      onClick={onClick}
-      title={`${j.nom} · ${j.poste} · ${fournisseur}`}
-      className={`@container block aspect-[5/7] transition-transform hover:-translate-y-1 hover:scale-[1.03] ${
-        actif ? "scale-[1.06] drop-shadow-[0_0_14px_rgba(255,255,255,0.55)]" : "drop-shadow-[0_6px_10px_rgba(0,0,0,0.35)]"
-      } ${className}`}
-    >
-      <div
-        className="relative flex h-full w-full flex-col items-center"
-        style={{
-          background: n.fond,
-          color: n.encre,
-          clipPath: "polygon(10% 0, 90% 0, 100% 6%, 100% 86%, 50% 100%, 0 86%, 0 6%)",
-        }}
-      >
-        <div className="absolute top-[7%] left-[10%] flex flex-col items-center leading-none">
-          <span className="text-[19cqw] font-bold tracking-tighter">{notes.note}</span>
-          <span className="mt-[2cqw] text-[8cqw] font-semibold">{j.position}</span>
-        </div>
-        <IconeAgent agent={role} className="mt-[11%] ml-[18%] h-[46cqw] w-[46cqw]" />
-        <p className="mt-[3%] w-[80%] truncate text-center text-[10.5cqw] leading-tight font-bold tracking-tight uppercase">
-          {j.nom}
-        </p>
-        <p className="w-[80%] truncate border-b border-current/25 pb-[2%] text-center text-[6.5cqw] font-semibold opacity-75">
-          {fournisseur}
-        </p>
-        <div className="mt-[3%] grid grid-cols-2 gap-x-[8cqw] text-[7.5cqw] leading-[1.35] tabular-nums">
-          {notes.attributs.map((a) => (
-            <span key={a.cle}>
-              <b>{a.valeur}</b> {a.cle}
-            </span>
-          ))}
-        </div>
-      </div>
-    </button>
-  );
-}

@@ -3,9 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, estActif, type ChoixAgent, type Job } from "./api";
-import { IconeAgent, boutonSecondaire, couleurPod, duree, useJoueurs, useNoms } from "./ui";
+import Apercus from "./Apercu";
+import { BoutonsRegies, PanneauPublier } from "./Diffusion";
+import { IconeAgent, boutonSecondaire, duree, useJoueurs, useNoms } from "./ui";
 
-const NOMS_FOURNISSEURS: Record<string, string> = { claude: "Claude", deepseek: "DeepSeek", gemini: "Gemini", openai: "GPT" };
 
 const CHOIX: ChoixAgent[] = ["auto", "contenu", "seo", "ads", "veille", "social", "reporting"];
 
@@ -173,7 +174,7 @@ function Saisie({
             onClick={envoyer}
             disabled={!valide}
             aria-label="Envoyer"
-            className="ml-auto flex h-8 w-8 items-center justify-center rounded-md bg-texte text-inverse transition-opacity hover:opacity-85 disabled:opacity-25"
+            className="ml-auto flex h-8 w-8 items-center justify-center rounded-md bg-accent text-white transition-colors hover:bg-accent-fort disabled:opacity-25"
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
               <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -224,10 +225,8 @@ function Echange({ job }: { job: Job }) {
 
         {job.resultat && (
           <>
-            <div className="markdown">
-              <Markdown remarkPlugins={[remarkGfm]}>{job.resultat}</Markdown>
-            </div>
-            <div className="flex gap-2">
+            <Livrable job={job} />
+            <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(job.resultat ?? "");
@@ -247,8 +246,9 @@ function Echange({ job }: { job: Job }) {
                   Approuver le livrable
                 </button>
               )}
-              {job.agent === "ads" && <BoutonGoogleAds job={job} />}
             </div>
+            {job.agent === "ads" && <BoutonsRegies job={job} />}
+            {job.agent === "social" && <PanneauPublier job={job} />}
           </>
         )}
         {job.erreur && (
@@ -259,35 +259,47 @@ function Echange({ job }: { job: Job }) {
   );
 }
 
-/** Transforme un plan approuvé de l'agent Publicité en campagne Google Ads, créée en pause. */
-function BoutonGoogleAds({ job }: { job: Job }) {
-  const client = useQueryClient();
-  const campagnes = useQuery({ queryKey: ["campagnes-ads"], queryFn: api.campagnesAds });
-  const creer = useMutation({
-    mutationFn: () => api.creerCampagneAds(job.id),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["campagnes-ads"] }),
-  });
-  const existante = campagnes.data?.find((c) => c.job_id === job.id);
-  if (existante) {
-    return (
-      <span className="inline-flex h-8 items-center gap-1.5 text-[13px] text-doux">
-        <span className="h-1.5 w-1.5 rounded-full bg-attente" /> Campagne créée en pause dans Google Ads (onglet
-        Connexions)
-      </span>
-    );
-  }
+// Agents dont les livrables sont des contenus à publier : ils ont un aperçu.
+const AGENTS_PUBLIES = ["contenu", "social", "ads"];
+
+/** Le livrable : son aperçu tel qu'il sera publié (par défaut), ou son texte complet. */
+function Livrable({ job }: { job: Job }) {
+  const publiable = job.statut === "termine" && AGENTS_PUBLIES.includes(job.agent);
+  const apercu = useQuery({ queryKey: ["apercu", job.id], queryFn: () => api.apercu(job.id), enabled: publiable });
+  const [vue, setVue] = useState<"apercu" | "texte">("apercu");
+  const publications = apercu.data?.publications ?? [];
+  const avecApercu = publiable && publications.length > 0;
+
+  const texte = (
+    <div className="markdown">
+      <Markdown remarkPlugins={[remarkGfm]}>{job.resultat ?? ""}</Markdown>
+    </div>
+  );
+  if (!publiable || apercu.isError || (apercu.isSuccess && !avecApercu)) return texte;
+  if (apercu.isLoading) return <p className="text-sm text-doux">Préparation de l'aperçu…</p>;
+
   return (
-    <span className="inline-flex flex-wrap items-center gap-2">
-      <button
-        onClick={() => creer.mutate()}
-        disabled={!job.approuve || creer.isPending}
-        title={job.approuve ? "Crée la campagne en pause : vous l'activez dans Google Ads" : "Approuvez d'abord le livrable"}
-        className={`${boutonSecondaire} h-8 px-3 text-[13px]`}
-      >
-        {creer.isPending ? "Création…" : "Créer dans Google Ads (en pause)"}
-      </button>
-      {creer.error && <span className="text-[13px] text-erreur">{creer.error.message}</span>}
-    </span>
+    <div className="space-y-4">
+      <div role="tablist" aria-label="Affichage du livrable" className="inline-flex rounded-lg border border-bordure p-0.5">
+        {(
+          [
+            ["apercu", "Aperçu de la publication"],
+            ["texte", "Texte complet"],
+          ] as const
+        ).map(([cle, libelle]) => (
+          <button
+            key={cle}
+            role="tab"
+            aria-selected={vue === cle}
+            onClick={() => setVue(cle)}
+            className={`rounded-md px-3 py-1 text-[13px] ${vue === cle ? "bg-fond-survol font-medium" : "text-doux hover:text-texte"}`}
+          >
+            {libelle}
+          </button>
+        ))}
+      </div>
+      {vue === "apercu" ? <Apercus publications={publications} /> : texte}
+    </div>
   );
 }
 
@@ -319,22 +331,8 @@ function Etapes({ job }: { job: Job }) {
               />
               <span className={etape || enCours ? "" : "text-doux"}>{libelle(nom)}</span>
               {enCours && <span className="text-doux">en cours…</span>}
-              {etape?.modele && (
-                <span
-                  title={etape.modele === "claude" ? "Joué par le titulaire" : "Joué par un remplaçant"}
-                  className={`rounded-full border px-1.5 py-px text-[11px] ${
-                    etape.modele === "claude" ? "border-bordure text-doux" : "border-attente/50 text-attente"
-                  }`}
-                >
-                  {etape.modele === "claude" ? "Claude" : `⇄ ${NOMS_FOURNISSEURS[etape.modele] ?? etape.modele}`}
-                </span>
-              )}
               {etape && (
                 <span className="ml-auto flex items-center gap-3 font-mono text-xs text-doux">
-                  <span className="hidden items-center gap-1.5 sm:flex">
-                    <span className={`h-1.5 w-1.5 rounded-full ${couleurPod(etape.pod)}`} />
-                    {etape.pod}
-                  </span>
                   <span>{duree(etape.debut, etape.fin)}</span>
                   {detail && <span>{ouvert === nom ? "−" : "+"}</span>}
                 </span>

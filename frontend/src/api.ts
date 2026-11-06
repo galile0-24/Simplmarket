@@ -88,6 +88,134 @@ export interface CampagneAds {
   conversions: number | null;
 }
 
+export type Plateforme = "linkedin" | "instagram" | "facebook" | "x" | "tiktok";
+
+/** Un contenu prêt à poster, tiré d'un livrable, pour le prévisualiser. */
+export interface Publication {
+  type: "social" | "annonce" | "email" | "article";
+  plateforme: Plateforme | null;
+  titre: string | null;
+  texte: string;
+  hashtags: string[];
+  visuel: string | null;
+  titres: string[];
+  descriptions: string[];
+}
+
+export interface PosteConsommation {
+  cle: string;
+  fournisseur: string | null;
+  appels: number;
+  tokens_entree: number;
+  tokens_sortie: number;
+  recherches_web: number;
+  cout_usd: number;
+}
+
+export interface TableauDeBord {
+  mode: "demo" | "reel";
+  jours: number;
+  missions: {
+    total: number;
+    terminees: number;
+    echecs: number;
+    en_cours: number;
+    approuvees: number;
+    duree_moyenne: number | null;
+  };
+  par_jour: { date: string; missions: number; terminees: number; tokens: number; cout_usd: number }[];
+  par_expert: { agent: CleAgent | string; missions: number; terminees: number; approuvees: number; duree_moyenne: number | null }[];
+  consommation: {
+    appels: number;
+    tokens_entree: number;
+    tokens_sortie: number;
+    tokens_cache: number;
+    recherches_web: number;
+    cout_usd: number;
+    appels_sans_prix: number;
+    cout_par_mission: number | null;
+    cout_mois: number;
+    budget_mensuel: number | null;
+  };
+  par_source: PosteConsommation[];
+  par_modele: PosteConsommation[];
+}
+
+export type Reseau = "facebook" | "instagram" | "linkedin" | "tiktok";
+
+export interface CompteReseau {
+  plateforme: "meta" | "linkedin" | "tiktok";
+  nom: string;
+  configure: boolean;
+  connecte: boolean;
+  compte: string;
+  expire_le: string | null;
+  choix: Record<string, string | null>;
+  options: {
+    pages?: { id: string; nom: string; instagram: { id: string; username: string } | null }[];
+    organisations?: { id: string; nom: string }[];
+    comptes_pub?: { id: string; nom: string; devise?: string }[];
+  };
+  erreur: string | null;
+}
+
+export interface PublicationReseau {
+  id: string;
+  job_id: string;
+  plateforme: Reseau;
+  texte: string;
+  image_url: string;
+  // envoyee : brouillon déposé dans l'appli TikTok du client.
+  statut: "programmee" | "publiee" | "envoyee" | "echec" | "annulee";
+  programmee_le: string;
+  publiee_le: string | null;
+  lien: string;
+  erreur: string | null;
+}
+
+export interface ElementBoite {
+  plateforme: Reseau;
+  type: "commentaire" | "message";
+  id: string;
+  auteur: string;
+  texte: string;
+  date: string | null;
+  contexte: string;
+  lien: string | null;
+  exemple: boolean;
+}
+
+export interface StatReseau {
+  plateforme: Reseau;
+  compte: string;
+  abonnes: number;
+  posts_recents: number | null;
+  interactions: number;
+}
+
+/** Une action datée, pour la frise du tableau de bord. */
+export interface Evenement {
+  date: string;
+  type:
+    | "mission_confiee"
+    | "livrable_pret"
+    | "livrable_approuve"
+    | "mission_echec"
+    | "publication_programmee"
+    | "publication_publiee"
+    | "publication_envoyee"
+    | "publication_echec"
+    | "campagne_creee"
+    | "compte_connecte";
+  agent: string | null;
+  plateforme: string | null;
+  texte: string;
+  echeance: string | null;
+  erreur: string | null;
+  conversation_id: string | null;
+  lien: string | null;
+}
+
 export interface Semaine {
   configuree: boolean;
   jusquau: string | null;
@@ -160,12 +288,198 @@ export interface Marque {
   cible: string;
   ton: string;
   concurrents: string;
+  // Présentation facultative : histoire, offres, zone, atouts, a_eviter.
+  presentation: Record<string, string>;
+}
+
+/** Clés de rôle des thèmes : stables, quel que soit l'habillage. */
+export type CleRole =
+  | "supervisor"
+  | "content"
+  | "seo"
+  | "ads"
+  | "market_watch"
+  | "social"
+  | "reporting"
+  | "reviewer"
+  | "bench";
+
+export interface RoleTheme {
+  title: string;
+  persona_name: string;
+  tagline: string;
+  avatar: {
+    couleur: string;
+    secondaire: string;
+    encre: string;
+    motif: "uni" | "rayures" | "damier";
+    symbole: string;
+    alt: string;
+  };
+}
+
+export interface Theme {
+  id: string;
+  label: string;
+  description: string;
+  sectors: string[];
+  vocabulary: {
+    team: string;
+    mission: string;
+    missions: string;
+    deliverable_ready: string;
+    substitute: string;
+    step_received: string;
+    step_working: string;
+    step_review: string;
+    step_ready: string;
+  };
+  roles: Record<CleRole, RoleTheme>;
+  tiers: { bronze: string; silver: string; gold: string };
+}
+
+export interface Catalogue {
+  themes: Theme[];
+  defaut: string;
+  sensitive_sectors: string[];
+  cles_internes: Record<CleRole, string>;
+}
+
+export interface MissionSuggeree {
+  label: string;
+  role_key: CleRole;
+  brief: string;
+}
+
+/** Le profil complet : les champs du formulaire, plus le thème et les missions issus de la détection. */
+export interface Profil extends Marque {
+  theme_id: string;
+  detected_sector: string;
+  theme_confirmed: boolean;
+  missions_suggerees: MissionSuggeree[];
+}
+
+export interface Detection {
+  ok: boolean;
+  theme_id: string;
+  suggested_theme_id: string | null;
+  sector: string;
+  confidence: number;
+  sensitive: boolean;
+  reason: string;
+  message: string;
+  champs_remplis: string[];
+  suggested_missions: MissionSuggeree[];
+  mode: "demo" | "reel";
 }
 
 export interface Info {
   pod: string;
   generateur: "simule" | "claude";
   modele: string;
+}
+
+export interface RechargeCredit {
+  id: string;
+  fournisseur: Fournisseur;
+  montant_eur: number;
+  statut: "en_attente" | "payee" | "abandonnee";
+  cree_le: string;
+  payee_le: string | null;
+}
+
+export interface CreditModele {
+  fournisseur: Fournisseur;
+  nom: string;
+  modele: string;
+  disponible: boolean;
+  solde_eur: number;
+  reference_eur: number;
+  // null : jamais rechargé.
+  pourcentage: number | null;
+  conso_30j_eur: number;
+  jours_restants: number | null;
+  alerte: boolean;
+}
+
+export interface Credits {
+  facturation_active: boolean;
+  mode_test: boolean;
+  marge: number;
+  packs: number[];
+  montant_min: number;
+  montant_max: number;
+  modeles: CreditModele[];
+  recharges: RechargeCredit[];
+  revenus_recharges_eur: number;
+  marge_gagnee_eur: number;
+}
+
+export interface CompteFacturation {
+  raison_sociale: string;
+  email: string;
+  adresse: string;
+  code_postal: string;
+  ville: string;
+  pays: string;
+  tva_intracom: string;
+}
+
+export interface MoisFacturation {
+  periode: string;
+  total_eur: number;
+  credit_eur: number;
+  facture_eur: number;
+  projection_eur: number;
+  jours_ecoules: number;
+  jours_mois: number;
+  par_modele: Record<string, number>;
+  par_service: Record<string, number>;
+  lignes_facture: { fournisseur: Fournisseur; nom: string; montant_ht: number; appels: number }[];
+}
+
+export interface AlerteBudget {
+  id: string;
+  seuil_eur: number;
+  par_email: boolean;
+  declenchee_ce_mois: boolean;
+  declenchee_le: string | null;
+}
+
+export interface DocumentFacture {
+  id: string;
+  type: "mensuelle" | "recharge";
+  numero: string;
+  libelle: string;
+  date: string;
+  montant_ttc: number;
+  statut: "a_payer" | "payee" | "echec";
+  lien: string;
+  pdf: string;
+  erreur: string | null;
+}
+
+export interface Facturation {
+  active: boolean;
+  mode_test: boolean;
+  tva: number;
+  email_possible: boolean;
+  a_un_moyen: boolean;
+  compte: CompteFacturation;
+  mois: MoisFacturation;
+  alertes: AlerteBudget[];
+  factures: DocumentFacture[];
+}
+
+export interface MoyenPaiement {
+  id: string;
+  type: "carte" | "sepa";
+  libelle: string;
+  derniers: string;
+  expiration: string | null;
+  expiree: boolean;
+  pays: string;
+  defaut: boolean;
 }
 
 async function requete<T>(chemin: string, init?: RequestInit): Promise<T> {
@@ -200,12 +514,37 @@ export const api = {
     }),
   semaine: () => requete<Semaine>("/semaine"),
   benchmarks: () => requete<Benchmarks>("/benchmarks"),
+  tableauDeBord: (jours: number) => requete<TableauDeBord>(`/dashboard?jours=${jours}`),
   google: () => requete<EtatGoogle>("/google"),
   choisirSiteGoogle: (site: string) =>
     requete<EtatGoogle>("/google/site", { method: "PUT", body: JSON.stringify({ site }) }),
   deconnecterGoogle: () => requete<void>("/google", { method: "DELETE" }),
   pagespeed: (url: string) => requete<PageSpeed>("/google/pagespeed", { method: "POST", body: JSON.stringify({ url }) }),
   campagnesAds: () => requete<CampagneAds[]>("/google-ads/campagnes"),
+  campagnes: () => requete<(CampagneAds & { plateforme: "google" | "meta" | "linkedin"; lien: string })[]>("/campagnes"),
+  reseaux: () => requete<CompteReseau[]>("/reseaux"),
+  historique: (jours: number) => requete<Evenement[]>(`/historique?jours=${jours}`),
+  choisirCompteReseau: (plateforme: string, choix: { page_id?: string; organisation?: string; compte_pub?: string }) =>
+    requete<CompteReseau[]>(`/reseaux/${plateforme}/compte`, { method: "PUT", body: JSON.stringify(choix) }),
+  deconnecterReseau: (plateforme: string) => requete<void>(`/reseaux/${plateforme}`, { method: "DELETE" }),
+  publier: (jobId: string, reseaux: Reseau[], quand: string | null, image_url: string | null) =>
+    requete<PublicationReseau[]>(`/jobs/${jobId}/publier`, {
+      method: "POST",
+      body: JSON.stringify({ reseaux, quand, image_url }),
+    }),
+  publications: (jobId?: string) => requete<PublicationReseau[]>(`/publications${jobId ? `?job_id=${jobId}` : ""}`),
+  annulerPublication: (id: string) => requete<PublicationReseau>(`/publications/${id}`, { method: "DELETE" }),
+  creerCampagneReseau: (jobId: string, plateforme: "meta" | "linkedin") =>
+    requete<CampagneAds>(`/jobs/${jobId}/campagne-reseau`, { method: "POST", body: JSON.stringify({ plateforme }) }),
+  statistiquesReseaux: () => requete<{ plateformes: StatReseau[]; erreurs: string[] }>("/reseaux/statistiques"),
+  boite: () => requete<{ elements: ElementBoite[]; erreurs: string[]; exemples: boolean }>("/boite"),
+  repondre: (element: ElementBoite, texte: string) =>
+    requete<void>("/boite/repondre", {
+      method: "POST",
+      body: JSON.stringify({ plateforme: element.plateforme, type: element.type, id: element.id, texte }),
+    }),
+  suggererReponse: (plateforme: Reseau, texte: string) =>
+    requete<{ texte: string }>("/boite/suggestion", { method: "POST", body: JSON.stringify({ plateforme, texte }) }),
   creerCampagneAds: (jobId: string) => requete<CampagneAds>(`/jobs/${jobId}/google-ads`, { method: "POST" }),
   actualiserSemaine: () => requete<{ statut: string }>("/semaine/actualiser", { method: "POST" }),
   statsAgents: () => requete<Record<CleAgent, StatsAgent>>("/agents/stats"),
@@ -221,10 +560,35 @@ export const api = {
   supprimerConversation: (id: string) => requete<void>(`/conversations/${id}`, { method: "DELETE" }),
   creer: (demande: string, agent: ChoixAgent, conversation_id: string | null) =>
     requete<Job>("/jobs", { method: "POST", body: JSON.stringify({ demande, agent, conversation_id }) }),
+  apercu: (id: string) => requete<{ publications: Publication[] }>(`/jobs/${id}/apercu`),
   approuver: (id: string) => requete<Job>(`/jobs/${id}/approuver`, { method: "POST" }),
   lot: (nombre: number) => requete<Job[]>("/jobs/lot", { method: "POST", body: JSON.stringify({ nombre }) }),
-  marque: () => requete<Marque>("/marque"),
-  enregistrerMarque: (marque: Marque) => requete<Marque>("/marque", { method: "PUT", body: JSON.stringify(marque) }),
+  marque: () => requete<Profil>("/marque"),
+  enregistrerMarque: (marque: Marque) => requete<Profil>("/marque", { method: "PUT", body: JSON.stringify(marque) }),
+  themes: () => requete<Catalogue>("/themes"),
+  detecterTheme: (url: string) =>
+    requete<Detection>("/brand/detect-theme", { method: "POST", body: JSON.stringify({ url }) }),
+  choisirTheme: (theme_id: string) =>
+    requete<Profil>("/brand/theme", { method: "PUT", body: JSON.stringify({ theme_id }) }),
+  credits: () => requete<Credits>("/credits"),
+  recharger: (fournisseur: Fournisseur, montant: number) =>
+    requete<{ url: string }>("/credits/recharger", { method: "POST", body: JSON.stringify({ fournisseur, montant }) }),
+  verifierRecharge: (sessionId: string) =>
+    requete<RechargeCredit | null>(`/credits/verifier?session_id=${encodeURIComponent(sessionId)}`),
+  facturation: () => requete<Facturation>("/facturation"),
+  enregistrerCompte: (compte: CompteFacturation) =>
+    requete<CompteFacturation>("/facturation/compte", { method: "PUT", body: JSON.stringify(compte) }),
+  moyens: () => requete<MoyenPaiement[]>("/facturation/moyens"),
+  ajouterMoyen: (type?: "carte" | "sepa") =>
+    requete<{ url: string }>(`/facturation/moyens${type ? `?type=${type}` : ""}`, { method: "POST" }),
+  confirmerMoyen: (sessionId: string) =>
+    requete<{ enregistre: boolean }>(`/facturation/moyens/confirmer?session_id=${encodeURIComponent(sessionId)}`),
+  moyenParDefaut: (id: string) => requete<void>(`/facturation/moyens/${id}/defaut`, { method: "PUT" }),
+  retirerMoyen: (id: string) => requete<void>(`/facturation/moyens/${id}`, { method: "DELETE" }),
+  ajouterAlerte: (seuil_eur: number, par_email: boolean) =>
+    requete<AlerteBudget>("/facturation/alertes", { method: "POST", body: JSON.stringify({ seuil_eur, par_email }) }),
+  supprimerAlerte: (id: string) => requete<void>(`/facturation/alertes/${id}`, { method: "DELETE" }),
+  activite: (agent: string) => requete<Job[]>(`/agents/${agent}/activite`),
 };
 
 export const estActif = (statut: Statut) => statut === "en_attente" || statut === "en_cours";

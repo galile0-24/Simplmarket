@@ -1,0 +1,84 @@
+{
+  "id": "football",
+  "label": "Équipe de foot",
+  "description": "Les experts forment une équipe de football : un entraîneur, des joueurs à chaque poste, un gardien qui relit tout et un banc de remplaçants. Pour les clubs, salles de sport et commerces du sport.",
+  "sectors": [
+    "club de football",
+    "club sportif",
+    "association sportive",
+    "salle de sport",
+    "coach sportif",
+    "magasin de sport",
+    "école de foot",
+    "complexe sportif",
+    "foot à cinq"
+  ],
+  "vocabulary": {
+    "team": "L'équipe",
+    "mission": "Action",
+    "missions": "Actions",
+    "deliverable_ready": "But marqué : livrable prêt",
+    "substitute": "Remplaçant",
+    "step_received": "Coup d'envoi",
+    "step_working": "Joueur en action",
+    "step_review": "Vérification par le gardien",
+    "step_ready": "But : c'est prêt"
+  },
+  "roles": {
+    "supervisor": {
+      "title": "Entraîneur",
+      "persona_name": "Ancelotti",
+      "tagline": "Lit votre demande et choisit le joueur le plus adapté",
+      "avatar": { "couleur": "#475569", "secondaire": "#475569", "encre": "#ffffff", "motif": "uni", "symbole": "AN", "alt": "Maillot gris ardoise marqué AN, l'entraîneur Ancelotti" }
+    },
+    "content": {
+      "title": "Meneur de jeu",
+      "persona_name": "Zidane",
+      "tagline": "Écrit vos articles, newsletters et publications",
+      "avatar": { "couleur": "#1e3a8a", "secondaire": "#1e3a8a", "encre": "#ffffff", "motif": "uni", "symbole": "5", "alt": "Maillot bleu marine numéro 5, Zidane" }
+    },
+    "seo": {
+      "title": "Ailier droit",
+      "persona_name": "Messi",
+      "tagline": "Vous aide à être mieux trouvé sur Google",
+      "avatar": { "couleur": "#ffffff", "secondaire": "#75aadb", "encre": "#1e293b", "motif": "rayures", "symbole": "10", "alt": "Maillot rayé bleu ciel et blanc numéro 10, Messi" }
+    },
+    "ads": {
+      "title": "Ailier gauche",
+      "persona_name": "Cristiano",
+      "tagline": "Prépare vos publicités pour attirer de nouveaux clients",
+      "avatar": { "couleur": "#c8102e", "secondaire": "#c8102e", "encre": "#ffffff", "motif": "uni", "symbole": "7", "alt": "Maillot rouge numéro 7, Cristiano" }
+    },
+    "market_watch": {
+      "title": "Milieu relayeur",
+      "persona_name": "Modrić",
+      "tagline": "Surveille vos concurrents et les tendances de votre marché",
+      "avatar": { "couleur": "#ffffff", "secondaire": "#e3001b", "encre": "#0b1f4b", "motif": "damier", "symbole": "19", "alt": "Maillot à damier rouge et blanc numéro 19, Modrić" }
+    },
+    "social": {
+      "title": "Avant-centre",
+      "persona_name": "Mbappé",
+      "tagline": "Prépare vos publications pour les réseaux sociaux",
+      "avatar": { "couleur": "#f5f5f5", "secondaire": "#f5f5f5", "encre": "#7a5c00", "motif": "uni", "symbole": "9", "alt": "Maillot blanc numéro 9, Mbappé" }
+    },
+    "reporting": {
+      "title": "Milieu organisateur",
+      "persona_name": "Kroos",
+      "tagline": "Transforme vos chiffres en conseils concrets",
+      "avatar": { "couleur": "#18181b", "secondaire": "#18181b", "encre": "#ffffff", "motif": "uni", "symbole": "8", "alt": "Maillot noir numéro 8, Kroos" }
+    },
+    "reviewer": {
+      "title": "Gardien",
+      "persona_name": "Casillas",
+      "tagline": "Relit et corrige chaque livrable avant de vous le rendre",
+      "avatar": { "couleur": "#15803d", "secondaire": "#15803d", "encre": "#ffffff", "motif": "uni", "symbole": "1", "alt": "Maillot vert de gardien numéro 1, Casillas" }
+    },
+    "bench": {
+      "title": "Remplaçants",
+      "persona_name": "Le banc",
+      "tagline": "Entrent en jeu si un joueur est indisponible",
+      "avatar": { "couleur": "#a50044", "secondaire": "#004d98", "encre": "#fcd116", "motif": "rayures", "symbole": "12", "alt": "Maillot rayé grenat et bleu numéro 12, le banc des remplaçants" }
+    }
+  },
+  "tiers": { "bronze": "Bronze", "silver": "Argent", "gold": "Or" }
+}

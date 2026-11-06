@@ -34,6 +34,29 @@ class Settings(BaseSettings):
     # Nécessite une clé Claude ; quelques centimes par semaine.
     equipe_semaine: bool = True
 
+    # Budget mensuel d'IA en dollars, pour suivre les crédits dans le tableau de bord (0 : pas de budget).
+    budget_mensuel_usd: float = 0
+
+    # Crédits prépayés par modèle, rechargés par Stripe Checkout. Sans clé Stripe, la facturation est désactivée.
+    stripe_secret_key: str = ""
+    # Secret de signature du webhook (tableau de bord Stripe ou « stripe listen »).
+    stripe_webhook_secret: str = ""
+    # Marge de l'agence ajoutée au prix public de chaque appel décompté (0.30 = 30 %).
+    marge_credits: float = 0.30
+    # Conversion des prix publics (en dollars) en euros pour le décompte.
+    taux_usd_eur: float = 0.92
+    # Montants proposés en un clic (euros) ; tout montant de 5 à 500 € reste possible.
+    packs_credits: str = "10,25,50,100"
+    # Facture mensuelle (paiement après usage) : TVA appliquée et délai de paiement sans moyen enregistré.
+    tva: float = 0.20
+    delai_paiement_jours: int = 15
+    # Alertes de budget par e-mail (facultatif ; sans serveur SMTP, les alertes restent dans l'appli).
+    smtp_hote: str = ""
+    smtp_port: int = 587
+    smtp_utilisateur: str = ""
+    smtp_mot_de_passe: str = ""
+    smtp_expediteur: str = ""
+
     # Benchmarks des modèles (stats des cartes) : clé gratuite Artificial Analysis (artificialanalysis.ai).
     artificial_analysis_key: str = ""
     # Modèle Artificial Analysis à utiliser pour un fournisseur, si la correspondance automatique se trompe.
@@ -57,6 +80,27 @@ class Settings(BaseSettings):
     google_ads_api_version: str = "v23"
     # PageSpeed Insights fonctionne sans clé, avec un quota plus faible.
     pagespeed_api_key: str = ""
+
+    # Meta (Page Facebook, Instagram professionnel, Meta Ads) : application créée sur developers.facebook.com.
+    meta_app_id: str = ""
+    meta_app_secret: str = ""
+    meta_redirect_uri: str = "http://localhost:8080/api/reseaux/meta/retour"
+    meta_api_version: str = "v24.0"
+    # LinkedIn (page entreprise, LinkedIn Ads) : application créée sur linkedin.com/developers.
+    linkedin_client_id: str = ""
+    linkedin_client_secret: str = ""
+    linkedin_redirect_uri: str = "http://localhost:8080/api/reseaux/linkedin/retour"
+    # Version mensuelle de l'API LinkedIn (AAAAMM), chacune est maintenue environ un an.
+    linkedin_api_version: str = "202609"
+    # TikTok (publication et statistiques) : application créée sur developers.tiktok.com.
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
+    tiktok_redirect_uri: str = "http://localhost:8080/api/reseaux/tiktok/retour"
+    # Vrai : publication directe (privée tant que TikTok n'a pas validé l'application).
+    # Faux : le post arrive en brouillon dans l'appli TikTok du client, qui le publie lui-même.
+    tiktok_publication_directe: bool = False
+    # Pays ciblé par défaut par les campagnes Meta et LinkedIn (code ISO).
+    pays_ciblage: str = "FR"
 
     # Au-delà de cette durée, une tâche est considérée comme perdue et un autre worker la reprend.
     # Un agent qui fait des recherches web peut travailler plusieurs minutes.

@@ -20,6 +20,10 @@ from .db import STATUTS_FINAUX, Affectation, Job, creer_moteur, creer_sessions, 
 from .generation import ErreurDefinitive, ErreurTemporaire
 from .graphe import GRAPHE
 from .benchmarks import actualiser as actualiser_benchmarks
+from .consommation import collecte, enregistrer as enregistrer_consommation
+from .credits import AUTORISES, fournisseurs_autorises
+from .diffusion import publier as publier_publication
+from . import facturation
 from .google import donnees_seo
 from .semaine import active, importer, periode
 
@@ -99,12 +103,20 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
             "titulaires": {a.agent: a.modele for a in await session.scalars(select(Affectation))},
             "sorties": {e["nom"]: e["sortie"] for e in job.etapes},
         }
+        # Appels aux modèles faits pendant cette tentative : comptés même si elle échoue (ils sont facturés).
+        source = "test de charge" if job.origine == "charge" else "mission"
+        appels: list = []
+        # Mode réel : seuls les modèles qui ont encore du crédit peuvent travailler sur cette mission.
+        AUTORISES.set(None if settings().generateur == "simule" else await fournisseurs_autorises(session))
         try:
-            final = await GRAPHE.ainvoke(
-                etat, config={"configurable": {"enregistrer": enregistrer, "donnees": collecter}}
-            )
+            with collecte() as appels:
+                final = await GRAPHE.ainvoke(
+                    etat, config={"configurable": {"enregistrer": enregistrer, "donnees": collecter}}
+                )
         except ErreurTemporaire as e:
             if ctx["job_try"] < settings().max_tentatives:
+                await enregistrer_consommation(session, appels, source, job.id)
+                await session.commit()
                 raise Retry(defer=10 * ctx["job_try"]) from e
             _echouer(job, str(e))
         except ErreurDefinitive as e:
@@ -113,12 +125,18 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
             job.resultat = final["sorties"]["relecture"]
             job.statut = "termine"
             JOBS_FINIS.labels("termine", job.agent).inc()
+        await enregistrer_consommation(session, appels, source, job.id)
         await session.commit()
 
 
 async def importer_semaine(ctx: dict, forcer: bool = False) -> None:
     """Met à jour l'équipe de la semaine (planifié chaque lundi, ou demandé depuis l'interface)."""
     await importer(ctx["sessions"], forcer=forcer)
+
+
+async def publier(ctx: dict, publication_id: str) -> None:
+    """Publie à l'heure prévue un post programmé depuis l'interface."""
+    await publier_publication(ctx["sessions"], uuid.UUID(publication_id))
 
 
 async def benchmarks(ctx: dict) -> None:
@@ -130,6 +148,21 @@ def _echouer(job: Job, message: str) -> None:
     job.statut = "echec"
     job.erreur = message
     JOBS_FINIS.labels("echec", job.agent).inc()
+
+
+async def facture_mensuelle(ctx: dict) -> None:
+    """Le 1er du mois : facture de la consommation du mois écoulé non payée par un crédit prépayé."""
+    periode = facturation.periode_precedente(datetime.now(timezone.utc))
+    async with ctx["sessions"]() as session:
+        facture = await facturation.facturer_mois(session, periode)
+        if facture:
+            log.info("Facture %s : %.2f € TTC (%s)", periode, facture.montant_ttc, facture.statut)
+
+
+async def alertes_budget(ctx: dict) -> None:
+    async with ctx["sessions"]() as session:
+        for alerte in await facturation.verifier_alertes(session):
+            log.info("Alerte de budget franchie : %.0f €", alerte.seuil_eur)
 
 
 async def demarrage(ctx: dict) -> None:
@@ -151,10 +184,14 @@ async def arret(ctx: dict) -> None:
 
 
 class WorkerSettings:
-    functions = [traiter_job, func(importer_semaine, timeout=1800, max_tries=1), func(benchmarks, max_tries=1)]
+    functions = [traiter_job, func(importer_semaine, timeout=1800, max_tries=1), func(benchmarks, max_tries=1),
+                 func(publier, max_tries=1)]
     cron_jobs = [
         cron(importer_semaine, weekday=0, hour=6, minute=0, timeout=1800, max_tries=1),
         cron(benchmarks, hour=5, minute=0, max_tries=1),
+        cron(facture_mensuelle, day=1, hour=2, minute=0, max_tries=3),
+        # Toutes les 15 minutes : une alerte ne part qu'une fois par mois et par seuil.
+        cron(alertes_budget, minute={0, 15, 30, 45}, max_tries=1),
     ]
     on_startup = demarrage
     on_shutdown = arret

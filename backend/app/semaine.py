@@ -17,7 +17,8 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .config import settings
-from .db import JoueurSemaine, Semaine
+from .db import JoueurSemaine, Marque, Semaine
+from .consommation import collecte, enregistrer as enregistrer_consommation
 from .generation import ErreurDefinitive, ErreurTemporaire, appeler_claude
 
 log = logging.getLogger(__name__)
@@ -131,14 +132,20 @@ async def importer(sessions: async_sessionmaker, forcer: bool = False, aujourdhu
         return
     debut, fin = periode(aujourdhui or date.today())
     async with sessions() as session:
+        # L'équipe de la semaine n'habille que le thème football : inutile de la chercher sinon.
+        marque = await session.get(Marque, 1)
+        if marque is None or marque.theme_id != "football":
+            return
         semaine = await session.get(Semaine, fin)
         if semaine and semaine.statut == "pret" and not forcer:
             return
         semaine = await session.merge(Semaine(jusquau=fin, statut="en_cours", erreur=None))
         await session.commit()
         log.info("Recherche de l'équipe de la semaine du %s au %s", debut, fin)
+        appels: list = []
         try:
-            texte = await appeler_claude(CONSIGNE, _demande(debut, fin), outils=("web_search", "web_fetch"))
+            with collecte() as appels:
+                texte = await appeler_claude(CONSIGNE, _demande(debut, fin), outils=("web_search", "web_fetch"))
             equipe = _lire(texte)
             places = _placer(equipe["joueurs"])
             coach = equipe["entraineur"]
@@ -159,6 +166,7 @@ async def importer(sessions: async_sessionmaker, forcer: bool = False, aujourdhu
         except (ErreurSemaine, ErreurDefinitive, ErreurTemporaire, KeyError, TypeError) as e:
             log.warning("Équipe de la semaine introuvable : %s", e)
             semaine.statut, semaine.erreur = "echec", str(e)[:500]
+            await enregistrer_consommation(session, appels, "équipe de la semaine")
             await session.commit()
             return
         await session.execute(delete(JoueurSemaine).where(JoueurSemaine.jusquau == fin))
@@ -166,4 +174,5 @@ async def importer(sessions: async_sessionmaker, forcer: bool = False, aujourdhu
         semaine.statut = "pret"
         semaine.source = str(equipe.get("source", ""))[:300]
         semaine.url = str(equipe.get("url", ""))[:500]
+        await enregistrer_consommation(session, appels, "équipe de la semaine")
         await session.commit()

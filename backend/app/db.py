@@ -47,12 +47,24 @@ class Job(Base):
     erreur: Mapped[str | None] = mapped_column(Text)
     # Validation humaine du livrable avant diffusion.
     approuve: Mapped[bool] = mapped_column(default=False)
+    # Aperçu des publications tirées du livrable ({publications: [...]}), calculé à la première demande.
+    apercu: Mapped[dict | None] = mapped_column(JSONB)
     pod_api: Mapped[str] = mapped_column(String(255))
     tentatives: Mapped[int] = mapped_column(default=0)
     cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     maj_le: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+# Rubriques facultatives de la présentation de l'entreprise, telles que les agents les lisent.
+PRESENTATION = {
+    "histoire": "Histoire et valeurs",
+    "offres": "Produits ou services phares",
+    "zone": "Zone géographique et horaires",
+    "atouts": "Points forts et chiffres clés",
+    "a_eviter": "À éviter dans les contenus",
+}
 
 
 class Marque(Base):
@@ -68,6 +80,16 @@ class Marque(Base):
     cible: Mapped[str] = mapped_column(Text, default="")
     ton: Mapped[str] = mapped_column(Text, default="")
     concurrents: Mapped[str] = mapped_column(Text, default="")
+    # Présentation facultative, décrite par le client : {histoire, offres, zone, atouts, a_eviter}.
+    presentation: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    # Habillage des agents (couche de présentation, sans effet sur leur travail ni sur en_texte).
+    # Le thème appartient au profil du client : une agence qui gère plusieurs clients aura un thème par client.
+    theme_id: Mapped[str] = mapped_column(Text, default="neutral", server_default="neutral")
+    detected_sector: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Vrai quand le client a choisi son thème lui-même : une nouvelle détection ne le change plus.
+    theme_confirmed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # Missions proposées par la détection : [{label, role_key, brief}].
+    missions_suggerees: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
 
     def en_texte(self) -> str:
         champs = {
@@ -79,7 +101,10 @@ class Marque(Base):
             "Ton de la marque": self.ton,
             "Concurrents": self.concurrents,
         }
-        return "\n".join(f"{nom} : {valeur.strip()}" for nom, valeur in champs.items() if valeur.strip())
+        details = self.presentation or {}
+        for cle, nom in PRESENTATION.items():
+            champs[nom] = details.get(cle) or ""
+        return "\n".join(f"{nom} : {valeur.strip()}" for nom, valeur in champs.items() if (valeur or "").strip())
 
 
 class Objectif(Base):
@@ -135,19 +160,178 @@ class ConnexionGoogle(Base):
 
 
 class CampagneAds(Base):
-    """Une campagne Google Ads créée (en pause) à partir du livrable de l'agent Publicité."""
+    """Une campagne publicitaire (Google, Meta ou LinkedIn) créée en pause à partir d'un plan approuvé."""
 
     __tablename__ = "campagnes_ads"
     __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     job_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    # google, meta ou linkedin
+    plateforme: Mapped[str] = mapped_column(String(20), default="google", server_default="google")
     nom: Mapped[str] = mapped_column(Text)
-    # Nom de ressource Google Ads (customers/…/campaigns/…).
+    # Identifiant de la campagne chez la régie (ressource Google Ads, id Meta, URN LinkedIn).
     ressource: Mapped[str] = mapped_column(Text)
     # Plan envoyé : budget, mots-clés, titres, descriptions, URL.
     plan: Mapped[dict] = mapped_column(JSONB)
     cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ConnexionReseau(Base):
+    """Un compte Meta ou LinkedIn connecté, et la page / le compte publicitaire choisis par le client."""
+
+    __tablename__ = "connexions_reseaux"
+
+    # meta ou linkedin
+    plateforme: Mapped[str] = mapped_column(String(20), primary_key=True)
+    jeton: Mapped[str] = mapped_column(Text)
+    expire_le: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    compte: Mapped[str] = mapped_column(Text, default="")
+    # Meta : page_id, page_nom, page_jeton, ig_id, ig_nom, ad_account ; LinkedIn : organisation, ad_account.
+    donnees: Mapped[dict] = mapped_column(JSONB, default=dict)
+    maj_le: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Publication(Base):
+    """Un post approuvé, publié (ou programmé) sur Facebook, Instagram ou LinkedIn."""
+
+    __tablename__ = "publications"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    # facebook, instagram ou linkedin
+    plateforme: Mapped[str] = mapped_column(String(20))
+    texte: Mapped[str] = mapped_column(Text)
+    image_url: Mapped[str] = mapped_column(Text, default="")
+    # programmee -> publiee | echec | annulee
+    statut: Mapped[str] = mapped_column(String(20), default="programmee")
+    programmee_le: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    publiee_le: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lien: Mapped[str] = mapped_column(Text, default="")
+    erreur: Mapped[str | None] = mapped_column(Text)
+    cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Credit(Base):
+    """Le crédit prépayé d'un modèle (un par fournisseur), décompté à chaque appel en mode réel."""
+
+    __tablename__ = "credits"
+
+    fournisseur: Mapped[str] = mapped_column(String(20), primary_key=True)
+    solde_eur: Mapped[float] = mapped_column(default=0)
+    # Solde juste après la dernière recharge : base du pourcentage restant.
+    reference_eur: Mapped[float] = mapped_column(default=0)
+    total_recharge_eur: Mapped[float] = mapped_column(default=0)
+    maj_le: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Recharge(Base):
+    """Un achat de crédit par Stripe Checkout ; le crédit n'est ajouté qu'une fois le paiement confirmé."""
+
+    __tablename__ = "recharges"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    fournisseur: Mapped[str] = mapped_column(String(20))
+    montant_eur: Mapped[float] = mapped_column()
+    # en_attente -> payee | abandonnee
+    statut: Mapped[str] = mapped_column(String(20), default="en_attente")
+    stripe_session: Mapped[str | None] = mapped_column(Text, unique=True)
+    cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    payee_le: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Facture Stripe de la recharge (PDF), connue après le paiement.
+    facture_pdf: Mapped[str | None] = mapped_column(Text)
+
+
+class CompteFacturation(Base):
+    """Le client Stripe de l'agence et ses informations de facturation (une seule ligne, id = 1)."""
+
+    __tablename__ = "compte_facturation"
+
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    stripe_client: Mapped[str | None] = mapped_column(Text)
+    raison_sociale: Mapped[str] = mapped_column(Text, default="")
+    email: Mapped[str] = mapped_column(Text, default="")
+    adresse: Mapped[str] = mapped_column(Text, default="")
+    code_postal: Mapped[str] = mapped_column(Text, default="")
+    ville: Mapped[str] = mapped_column(Text, default="")
+    pays: Mapped[str] = mapped_column(String(2), default="FR")
+    tva_intracom: Mapped[str] = mapped_column(Text, default="")
+    # Moyen de paiement prélevé pour la facture mensuelle (identifiant Stripe), et taux de TVA Stripe.
+    moyen_defaut: Mapped[str | None] = mapped_column(Text)
+    taux_tva_stripe: Mapped[str | None] = mapped_column(Text)
+    maj_le: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Facture(Base):
+    """La facture d'un mois : la consommation qui n'a pas été payée par un crédit prépayé."""
+
+    __tablename__ = "factures"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # AAAA-MM
+    periode: Mapped[str] = mapped_column(String(7), unique=True)
+    numero: Mapped[str] = mapped_column(Text, default="")
+    montant_ht: Mapped[float] = mapped_column()
+    tva: Mapped[float] = mapped_column()
+    montant_ttc: Mapped[float] = mapped_column()
+    # a_payer -> payee | echec
+    statut: Mapped[str] = mapped_column(String(20), default="a_payer")
+    lignes: Mapped[list] = mapped_column(JSONB, default=list)
+    stripe_facture: Mapped[str | None] = mapped_column(Text, unique=True)
+    lien: Mapped[str] = mapped_column(Text, default="")
+    pdf: Mapped[str] = mapped_column(Text, default="")
+    erreur: Mapped[str | None] = mapped_column(Text)
+    cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    payee_le: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AlerteBudget(Base):
+    """Un seuil de dépense mensuelle : prévient une fois par mois quand il est franchi."""
+
+    __tablename__ = "alertes_budget"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    seuil_eur: Mapped[float] = mapped_column()
+    par_email: Mapped[bool] = mapped_column(default=False)
+    # Mois (AAAA-MM) et moment du dernier franchissement.
+    periode_declenchee: Mapped[str | None] = mapped_column(String(7))
+    declenchee_le: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Consommation(Base):
+    """Un appel à un modèle d'IA : tokens, recherches web et coût estimé, pour le tableau de bord."""
+
+    __tablename__ = "consommation"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # mission, test de charge, détection du site, aperçu, Google Ads, équipe de la semaine
+    source: Mapped[str] = mapped_column(String(40), index=True)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    fournisseur: Mapped[str] = mapped_column(String(20))
+    modele: Mapped[str] = mapped_column(Text)
+    tokens_entree: Mapped[int] = mapped_column(default=0)
+    tokens_sortie: Mapped[int] = mapped_column(default=0)
+    tokens_cache: Mapped[int] = mapped_column(default=0)
+    recherches_web: Mapped[int] = mapped_column(default=0)
+    # Estimation en dollars d'après les prix publics ; null si le prix du modèle est inconnu.
+    cout_usd: Mapped[float | None] = mapped_column()
+    # Montant décompté du crédit du client (prix public converti en euros + marge) ; null hors facturation.
+    facture_eur: Mapped[float | None] = mapped_column()
+    # « credit » (décompté d'un crédit prépayé) ou « facture » (sur la facture du mois) ; null hors facturation.
+    paye_par: Mapped[str | None] = mapped_column(String(10))
+    cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
 class Semaine(Base):
@@ -211,6 +395,24 @@ async def initialiser(moteur: AsyncEngine, essais: int = 15) -> None:
                     "ALTER INDEX IF EXISTS ix_jobs_statut RENAME TO ix_jobs_v1_statut; END IF; END $$"
                 ))
                 await conn.run_sync(Base.metadata.create_all)
+                # Colonnes ajoutées au profil de marque après sa création : create_all ne modifie pas une table existante.
+                for colonne in (
+                    "theme_id TEXT NOT NULL DEFAULT 'neutral'",
+                    "detected_sector TEXT NOT NULL DEFAULT ''",
+                    "theme_confirmed BOOLEAN NOT NULL DEFAULT false",
+                    "missions_suggerees JSONB NOT NULL DEFAULT '[]'::jsonb",
+                ):
+                    await conn.execute(text(f"ALTER TABLE marque ADD COLUMN IF NOT EXISTS {colonne}"))
+                await conn.execute(text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS apercu JSONB"))
+                await conn.execute(text("ALTER TABLE consommation ADD COLUMN IF NOT EXISTS facture_eur DOUBLE PRECISION"))
+                await conn.execute(text("ALTER TABLE consommation ADD COLUMN IF NOT EXISTS paye_par VARCHAR(10)"))
+                await conn.execute(text("ALTER TABLE recharges ADD COLUMN IF NOT EXISTS facture_pdf TEXT"))
+                await conn.execute(text(
+                    "ALTER TABLE marque ADD COLUMN IF NOT EXISTS presentation JSONB NOT NULL DEFAULT '{}'::jsonb"
+                ))
+                await conn.execute(text(
+                    "ALTER TABLE campagnes_ads ADD COLUMN IF NOT EXISTS plateforme TEXT NOT NULL DEFAULT 'google'"
+                ))
                 # Première installation : chaque agent démarre avec les objectifs de sa fiche.
                 if await conn.scalar(select(func.count()).select_from(Objectif)) == 0:
                     await conn.execute(insert(Objectif), [

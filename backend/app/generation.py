@@ -14,6 +14,8 @@ import httpx
 
 from .agents import AGENTS
 from .config import settings
+from .consommation import Appel, noter
+from .credits import autorise
 
 # Modèles qui acceptent le repli automatique côté serveur en cas de refus.
 MODELES_AVEC_REPLI = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5"}
@@ -95,7 +97,11 @@ async def appeler_compatible(fournisseur: str, system: str, contenu: str, schema
         raise ErreurTemporaire(f"API {nom} ({reponse.status_code}) : {reponse.text[:300]}")
     if reponse.status_code >= 400:
         raise ErreurDefinitive(f"API {nom} ({reponse.status_code}) : {reponse.text[:300]}")
-    texte = (reponse.json()["choices"][0]["message"]["content"] or "").strip()
+    corps = reponse.json()
+    usage = corps.get("usage") or {}
+    noter(Appel(fournisseur, corps.get("model") or modele_de(fournisseur),
+                usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)))
+    texte = (corps["choices"][0]["message"]["content"] or "").strip()
     if schema:
         objet = re.search(r"\{.*\}", texte, re.S)
         texte = objet.group(0) if objet else texte
@@ -115,7 +121,12 @@ async def jouer(
 
     Renvoie (texte, fournisseur qui a joué). Si tout le monde échoue, l'erreur du dernier est levée.
     """
-    ordre = [titulaire, *(f for f in FOURNISSEURS if f != titulaire and disponible(f))]
+    # Seuls les modèles qui ont encore du crédit jouent (le titulaire passe son tour s'il n'en a plus).
+    ordre = [f for f in (titulaire, *(f for f in FOURNISSEURS if f != titulaire and disponible(f))) if autorise(f)]
+    if not ordre:
+        raise ErreurDefinitive("Plus de crédit sur aucun modèle : rechargez dans l'onglet Crédits.")
+    if ordre[0] != titulaire:
+        log.info("%s n'a plus de crédit : %s prend le relais", FOURNISSEURS[titulaire], FOURNISSEURS[ordre[0]])
     erreur: Exception | None = None
     for fournisseur in ordre:
         try:
@@ -167,6 +178,17 @@ async def appeler_claude(
                 messages=messages,
                 **options,
             )
+            # Chaque reprise après une pause est un appel facturé : on les note toutes.
+            usage = reponse.usage
+            outils_serveur = usage.server_tool_use
+            noter(Appel(
+                "claude",
+                reponse.model,
+                usage.input_tokens + (usage.cache_creation_input_tokens or 0),
+                usage.output_tokens,
+                usage.cache_read_input_tokens or 0,
+                outils_serveur.web_search_requests if outils_serveur else 0,
+            ))
             if reponse.stop_reason != "pause_turn":
                 break
             messages = [*messages, {"role": "assistant", "content": reponse.content}]
@@ -407,3 +429,33 @@ def _simuler_agent(cle: str, demande: str, contexte: str) -> str:
         ),
     }
     return gabarits[cle]
+
+
+# --- Boîte de réception ------------------------------------------------------------------------
+
+
+async def proposer_reponse(message: str, plateforme: str, contexte: str, titulaire: str = "claude") -> str:
+    """Réponse proposée par l'agent Réseaux sociaux à un commentaire ou un message ; le client la relit avant envoi."""
+
+    async def simulation() -> str:
+        await asyncio.sleep(settings().duree_etape_simulee / 3)
+        marque = re.search(r"^Marque : (.+)$", contexte, re.M)
+        nom = marque.group(1) if marque else "toute l'équipe"
+        if "?" in message:
+            return f"Bonjour et merci pour votre message ! Nous vous répondons avec plaisir en privé dès aujourd'hui. À très vite, {nom}"
+        return f"Merci beaucoup pour votre gentil message, ça nous fait très plaisir ! {nom}"
+
+    texte, _ = await jouer(
+        titulaire,
+        simulation=simulation,
+        system=(
+            "Tu es l'agent Réseaux sociaux d'une agence marketing. Tu rédiges la réponse publique ou privée d'une "
+            "entreprise à un client sur les réseaux sociaux : courte (1 à 3 phrases), chaleureuse, dans le ton de "
+            "la marque, sans promesse que l'entreprise ne pourrait pas tenir. Si une information manque (horaires, "
+            "prix), propose de la donner en message privé. Renvoie uniquement le texte de la réponse."
+        ),
+        contenu=(f"Profil de la marque :\n{contexte}\n\n" if contexte else "")
+        + f"Plateforme : {plateforme}\nMessage du client :\n{message}",
+        effort="low",
+    )
+    return texte.strip()

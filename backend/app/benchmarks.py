@@ -104,6 +104,9 @@ def noter(modele: dict, modeles: list[dict]) -> dict:
     return {
         "nom": modele.get("name", ""),
         "slug": modele.get("slug", ""),
+        # Prix publics par million de tokens, pour estimer le coût des appels (tableau de bord).
+        "prix_entree": (modele.get("pricing") or {}).get("price_1m_input_tokens"),
+        "prix_sortie": (modele.get("pricing") or {}).get("price_1m_output_tokens"),
         "note": round(statistics.mean(a["valeur"] for a in attributs)),
         "attributs": attributs,
     }
