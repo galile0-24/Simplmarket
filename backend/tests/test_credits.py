@@ -43,17 +43,21 @@ def test_facture_avec_marge(monkeypatch):
     assert credits.mode_test()
 
 
+ESPACE = uuid.uuid4()
+
+
 class SessionMemoire:
     """Session minimale : une recharge et des soldes en mémoire."""
 
     def __init__(self, recharge):
         self.recharge, self.soldes, self.commits = recharge, {}, 0
+        self.info = {"espace": ESPACE}
 
     async def scalar(self, requete):
         return self.recharge
 
     async def get(self, modele, cle, with_for_update=False):
-        return self.soldes.get(cle)
+        return self.soldes.get(cle["fournisseur"] if isinstance(cle, dict) else cle)
 
     async def merge(self, credit):
         self.soldes[credit.fournisseur] = credit
@@ -67,7 +71,7 @@ class SessionMemoire:
 
 def test_recharge_creditee_une_seule_fois(monkeypatch):
     monkeypatch.setattr(credits, "settings", lambda: reglages())
-    recharge = Recharge(id=uuid.uuid4(), fournisseur="gemini", montant_eur=25.0, statut="en_attente", stripe_session="cs_1")
+    recharge = Recharge(id=uuid.uuid4(), fournisseur="gemini", montant_eur=25.0, statut="en_attente", stripe_session="cs_1", espace_id=ESPACE)
     session = SessionMemoire(recharge)
 
     async def scenario():

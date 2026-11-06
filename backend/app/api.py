@@ -29,8 +29,9 @@ from .apercu import AGENTS_PUBLIES, Apercu, preparer
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .detection import MISSIONS_GENERIQUES, Detection, appliquer, detecter, normaliser
 from .themes import CATALOGUE, CLES_INTERNES, SECTEURS_SENSIBLES, THEME_PAR_DEFAUT, Theme
-from . import credits, diffusion, facturation, google, reseaux
-from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Publication, JoueurSemaine, Marque, Objectif, Semaine, creer_moteur, creer_sessions, initialiser
+from . import audit, auth, credits, diffusion, facturation, google, reseaux
+from .auth import exiger_connexion
+from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Publication, JoueurSemaine, Marque, Objectif, Semaine, cle_espace, creer_moteur, creer_sessions, initialiser
 
 POD = socket.gethostname()
 JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
@@ -48,12 +49,16 @@ async def cycle_de_vie(app: FastAPI):
     await moteur.dispose()
 
 
-app = FastAPI(title="Pilote agence marketing", lifespan=cycle_de_vie)
+# Toutes les routes exigent un client connecté, sauf celles listées dans auth.PUBLIQUES.
+app = FastAPI(title="Pilote agence marketing", lifespan=cycle_de_vie, dependencies=[Depends(exiger_connexion)])
+# Métriques Prometheus : lues sur le réseau interne (api:8000), bloquées par le proxy public.
 app.mount("/metrics", make_asgi_app())
+app.include_router(auth.router)
 
 
-async def session_db(request: Request):
-    async with request.app.state.sessions() as session:
+async def session_db(request: Request, espace=Depends(exiger_connexion)):
+    """Session limitée à l'espace du client connecté : ses requêtes ne voient que ses données."""
+    async with request.app.state.sessions(info={"espace": espace}) as session:
         yield session
 
 
@@ -221,8 +226,8 @@ class MarqueSortie(MarqueEntree):
 
 
 async def _marque(session) -> Marque:
-    return await session.get(Marque, 1) or Marque(
-        id=1, **MarqueEntree().model_dump(),
+    return await session.get(Marque, cle_espace(session)) or Marque(
+        **cle_espace(session), **MarqueEntree().model_dump(),
         theme_id=THEME_PAR_DEFAUT, detected_sector="", theme_confirmed=False, missions_suggerees=[],
     )
 
@@ -407,7 +412,7 @@ async def changer_affectation(cle: str, entree: AffectationEntree, session=Depen
         raise HTTPException(404, "Joueur inconnu")
     if not disponible(entree.modele):
         raise HTTPException(409, f"{FOURNISSEURS[entree.modele]} n'a pas de clé d'API")
-    await session.merge(Affectation(agent=cle, modele=entree.modele))
+    await session.merge(Affectation(**cle_espace(session, agent=cle), modele=entree.modele))
     await session.commit()
     return await lire_affectations(session)
 
@@ -534,6 +539,27 @@ async def modifier_objectif(objectif_id: uuid.UUID, entree: ObjectifModif, sessi
 async def supprimer_objectif(objectif_id: uuid.UUID, session=Depends(session_db)):
     await session.execute(delete(Objectif).where(Objectif.id == objectif_id))
     await session.commit()
+
+
+# --- Audit public : conseil de modèle et de crédit, RGPD d'abord -----------------------------------
+
+
+class VitrineSortie(BaseModel):
+    fournisseurs: list[audit.Fournisseur]
+    packs: list[int]
+    mode_demo: bool
+
+
+@app.get("/audit/fournisseurs", response_model=VitrineSortie)
+async def audit_fournisseurs():
+    """Les modèles proposés, du plus protecteur des données au moins protecteur (page publique)."""
+    return VitrineSortie(fournisseurs=audit.fournisseurs(), packs=credits.packs(),
+                         mode_demo=settings().generateur == "simule")
+
+
+@app.post("/audit", response_model=audit.Conseil)
+async def faire_audit(demande: audit.DemandeAudit):
+    return audit.conseiller(demande)
 
 
 class CatalogueSortie(BaseModel):
@@ -697,7 +723,7 @@ class CampagneSortie(BaseModel):
 
 
 async def _jeton_google(session) -> str:
-    connexion = await session.get(ConnexionGoogle, 1)
+    connexion = await session.get(ConnexionGoogle, cle_espace(session))
     if connexion is None:
         raise HTTPException(409, "Aucun compte Google connecté (onglet Connexions)")
     try:
@@ -709,7 +735,7 @@ async def _jeton_google(session) -> str:
 @app.get("/google", response_model=GoogleSortie)
 async def etat_google(session=Depends(session_db)):
     sortie = GoogleSortie(configure=google.configure(), ads_configure=google.ads_configure())
-    connexion = await session.get(ConnexionGoogle, 1)
+    connexion = await session.get(ConnexionGoogle, cle_espace(session))
     if connexion:
         sortie.connecte, sortie.email, sortie.site_search_console = True, connexion.email, connexion.site_search_console
         try:
@@ -726,7 +752,8 @@ async def connecter_google(request: Request):
         raise HTTPException(409, "Application Google non configurée (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)")
     # Jeton anti-falsification, valable 10 minutes, vérifié au retour.
     etat = secrets.token_urlsafe(24)
-    await request.app.state.file.set(f"google-etat:{etat}", "1", ex=600)
+    # Le jeton retient le client : le retour de Google est rattaché à son espace.
+    await request.app.state.file.set(f"google-etat:{etat}", str(request.state.espace), ex=600)
     return RedirectResponse(google.url_autorisation(etat))
 
 
@@ -735,15 +762,17 @@ async def retour_google(
     request: Request, state: str = "", code: str = "", error: str = "", session=Depends(session_db)
 ):
     interface = settings().url_interface
-    if error or not code or not await request.app.state.file.getdel(f"google-etat:{state}"):
+    espace = await request.app.state.file.getdel(f"google-etat:{state}") if state else None
+    if error or not code or not espace:
         return RedirectResponse(f"{interface}/?google=refus")
+    session.info["espace"] = uuid.UUID(espace.decode() if isinstance(espace, bytes) else espace)
     try:
         jeton, email = await google.echanger_code(code)
     except google.ErreurGoogle:
         return RedirectResponse(f"{interface}/?google=erreur")
-    ancienne = await session.get(ConnexionGoogle, 1)
+    ancienne = await session.get(ConnexionGoogle, cle_espace(session))
     await session.merge(ConnexionGoogle(
-        id=1, jeton=jeton, email=email, site_search_console=ancienne.site_search_console if ancienne else "",
+        **cle_espace(session), jeton=jeton, email=email, site_search_console=ancienne.site_search_console if ancienne else "",
     ))
     await session.commit()
     return RedirectResponse(f"{interface}/?google=ok")
@@ -751,7 +780,7 @@ async def retour_google(
 
 @app.put("/google/site", response_model=GoogleSortie)
 async def choisir_site(entree: SiteEntree, session=Depends(session_db)):
-    connexion = await session.get(ConnexionGoogle, 1)
+    connexion = await session.get(ConnexionGoogle, cle_espace(session))
     if connexion is None:
         raise HTTPException(409, "Aucun compte Google connecté")
     connexion.site_search_console = entree.site
@@ -761,7 +790,7 @@ async def choisir_site(entree: SiteEntree, session=Depends(session_db)):
 
 @app.delete("/google", status_code=204)
 async def deconnecter_google(session=Depends(session_db)):
-    connexion = await session.get(ConnexionGoogle, 1)
+    connexion = await session.get(ConnexionGoogle, cle_espace(session))
     if connexion:
         await google.revoquer(connexion.jeton)
         await session.delete(connexion)
@@ -781,7 +810,7 @@ async def tester_pagespeed(entree: PageSpeedEntree):
 async def lister_campagnes(session=Depends(session_db)):
     campagnes = (await session.scalars(select(CampagneAds).order_by(CampagneAds.cree_le.desc()))).all()
     sorties = [CampagneSortie.model_validate(c, from_attributes=True) for c in campagnes]
-    connexion = await session.get(ConnexionGoogle, 1)
+    connexion = await session.get(ConnexionGoogle, cle_espace(session))
     if sorties and connexion and google.ads_configure():
         try:
             mesures = await google.metriques(await google.jeton_acces(connexion.jeton), [c.ressource for c in sorties])
@@ -984,7 +1013,7 @@ async def lister_reseaux(session=Depends(session_db)):
     sorties = []
     for plateforme, nom in reseaux.PLATEFORMES.items():
         sortie = ReseauSortie(plateforme=plateforme, nom=nom, configure=reseaux.configure(plateforme))
-        c = await session.get(ConnexionReseau, plateforme)
+        c = await session.get(ConnexionReseau, cle_espace(session, plateforme=plateforme))
         if c:
             d = c.donnees
             sortie.connecte, sortie.compte, sortie.expire_le = True, c.compte, c.expire_le
@@ -1010,7 +1039,7 @@ async def connecter_reseau(plateforme: PlateformeReseau, request: Request):
     if not reseaux.configure(plateforme):
         raise HTTPException(409, f"Application {reseaux.PLATEFORMES[plateforme]} non configurée (voir .env.example)")
     etat = secrets.token_urlsafe(24)
-    await request.app.state.file.set(f"reseau-etat:{etat}", plateforme, ex=600)
+    await request.app.state.file.set(f"reseau-etat:{etat}", f"{plateforme}|{request.state.espace}", ex=600)
     return RedirectResponse(AUTORISATIONS[plateforme](etat))
 
 
@@ -1020,20 +1049,23 @@ async def retour_reseau(
     session=Depends(session_db),
 ):
     interface = f"{settings().url_interface}/?reseau={{}}&plateforme={plateforme}"
-    attendu = await request.app.state.file.getdel(f"reseau-etat:{state}")
-    if error or not code or (attendu.decode() if isinstance(attendu, bytes) else attendu) != plateforme:
+    attendu = await request.app.state.file.getdel(f"reseau-etat:{state}") if state else None
+    attendu = (attendu.decode() if isinstance(attendu, bytes) else attendu) or ""
+    plateforme_attendue, _, espace = attendu.partition("|")
+    if error or not code or plateforme_attendue != plateforme or not espace:
         return RedirectResponse(interface.format("refus"))
+    session.info["espace"] = uuid.UUID(espace)
     try:
         r = await ECHANGES[plateforme](code)
     except reseaux.ErreurReseau:
         return RedirectResponse(interface.format("erreur"))
     expire = datetime.now(timezone.utc) + timedelta(seconds=r["expire_dans"]) if r.get("expire_dans") else None
-    ancienne = await session.get(ConnexionReseau, plateforme)
+    ancienne = await session.get(ConnexionReseau, cle_espace(session, plateforme=plateforme))
     donnees = dict(ancienne.donnees) if ancienne else {}
     if r.get("rafraichissement"):
         donnees["rafraichissement"] = r["rafraichissement"]
     await session.merge(ConnexionReseau(
-        plateforme=plateforme, jeton=r["jeton"], expire_le=expire, compte=r["compte"], donnees=donnees,
+        **cle_espace(session, plateforme=plateforme), jeton=r["jeton"], expire_le=expire, compte=r["compte"], donnees=donnees,
     ))
     await session.commit()
     return RedirectResponse(interface.format("ok"))
@@ -1230,7 +1262,7 @@ async def lister_toutes_campagnes(session=Depends(session_db)):
                 sortie = CampagneTousSortie(**base.model_dump(), plateforme="google",
                                             lien=f"https://ads.google.com/aw/campaigns?campaignId={c.ressource.rsplit('/', 1)[-1]}")
         else:
-            conn = await session.get(ConnexionReseau, c.plateforme)
+            conn = await session.get(ConnexionReseau, cle_espace(session, plateforme=c.plateforme))
             if conn:
                 sortie.lien = reseaux.lien_campagne(c.plateforme, c.ressource, conn.donnees)
                 if c.plateforme == "meta":
@@ -1363,7 +1395,7 @@ async def historique(jours: int = 30, session=Depends(session_db)):
 
     for c in await session.scalars(select(ConnexionReseau).where(ConnexionReseau.maj_le >= debut)):
         evenements.append(Evenement(date=c.maj_le, type="compte_connecte", plateforme=c.plateforme, texte=c.compte))
-    google_connecte = await session.get(ConnexionGoogle, 1)
+    google_connecte = await session.get(ConnexionGoogle, cle_espace(session))
     if google_connecte and google_connecte.maj_le >= debut:
         evenements.append(Evenement(date=google_connecte.maj_le, type="compte_connecte", plateforme="google",
                                     texte=google_connecte.email))
@@ -1476,6 +1508,8 @@ async def verifier_recharge(session_id: str, session=Depends(session_db)):
 
 @app.post("/stripe/webhook")
 async def webhook_stripe(request: Request, session=Depends(session_db)):
+    # Pas de client connecté : chaque événement retrouve son espace par la recharge, la facture ou le client Stripe.
+    session.info["systeme"] = True
     secret = settings().stripe_webhook_secret
     corps = await request.body()
     if not secret or not credits.verifier_signature(corps, request.headers.get("stripe-signature", ""), secret):
@@ -1577,7 +1611,7 @@ async def lire_facturation(session=Depends(session_db)):
     r = settings()
     maintenant = datetime.now(timezone.utc)
     periode = facturation.periode_de(maintenant)
-    compte = await session.get(facturation.CompteFacturation, 1)
+    compte = await session.get(facturation.CompteFacturation, cle_espace(session))
     alertes = [
         AlerteSortie.model_validate(a).model_copy(update={"declenchee_ce_mois": a.periode_declenchee == periode})
         for a in await session.scalars(select(AlerteBudget).order_by(AlerteBudget.seuil_eur))

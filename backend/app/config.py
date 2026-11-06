@@ -10,6 +10,14 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://agence:agence@localhost:5432/agence"
     redis_url: str = "redis://localhost:6379/0"
+    # Connexions PostgreSQL gardées ouvertes par processus (API ou worker), et surplus autorisé en pointe.
+    # Total à surveiller : (db_pool + db_pool_debordement) x nombre de processus < max_connections de PostgreSQL.
+    db_pool: int = 10
+    db_pool_debordement: int = 10
+
+    # Comptes : durée d'une connexion, et cookie réservé au HTTPS (à activer en production).
+    duree_session_jours: int = 30
+    cookie_securise: bool = False
 
     # « simule » : aucun appel payant, chaque étape attend quelques secondes et renvoie un gabarit.
     # « claude » : chaque agent appelle l'API Claude (avec recherche web pour certains).

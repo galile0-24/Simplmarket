@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type React from "react";
-import { useQuery } from "@tanstack/react-query";
-import { api, type Job } from "./api";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { EVENEMENT_DECONNECTE, api, type Job, type Moi } from "./api";
+import Vitrine from "./Vitrine";
 import Accueil from "./Accueil";
 import Boite from "./Boite";
 import Connexions from "./Connexions";
@@ -24,7 +25,46 @@ const ONGLETS: { cle: Onglet; libelle: string }[] = [
   { cle: "avance", libelle: "Avancé" },
 ];
 
+/** Porte d'entrée : l'appli ne s'affiche qu'à un client connecté, et uniquement avec ses données. */
+/** Oublie les données du compte affiché (tout le cache sauf l'état de connexion), puis pose le nouvel état. */
+function changerDeCompte(client: QueryClient, moi: Moi | null) {
+  client.removeQueries({ predicate: (q) => q.queryKey[0] !== "moi" });
+  client.setQueryData(["moi"], moi);
+}
+
 export default function App() {
+  const client = useQueryClient();
+  const moi = useQuery({
+    queryKey: ["moi"],
+    queryFn: api.moi,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    // Session expirée ou fermée ailleurs : on oublie tout ce qui était affiché et on revient à l'écran d'accès.
+    const deconnecte = () => changerDeCompte(client, null);
+    window.addEventListener(EVENEMENT_DECONNECTE, deconnecte);
+    return () => window.removeEventListener(EVENEMENT_DECONNECTE, deconnecte);
+  }, [client]);
+
+  if (moi.isPending) return <div className="min-h-dvh bg-fond" aria-busy="true" />;
+  if (!moi.data) {
+    return (
+      <Vitrine
+        // Rien du compte précédent ne doit rester en cache.
+        onConnecte={(m: Moi) => {
+          changerDeCompte(client, m);
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        }}
+      />
+    );
+  }
+  return <Application />;
+}
+
+function Application() {
   // Retour de la connexion Google (?google=ok|refus|erreur) : on ouvre l'onglet Connexions et on nettoie l'URL.
   const [retourGoogle] = useState(() => {
     const valeur = new URLSearchParams(window.location.search).get("google");
@@ -248,14 +288,7 @@ function Coquille({
           {modeDemo && (
             <span className="hidden rounded-full bg-fond-doux px-3 py-1 text-xs text-doux sm:inline">Démo gratuite</span>
           )}
-          <button
-            onClick={() => aller("marque")}
-            title="Votre entreprise"
-            aria-label="Votre entreprise"
-            className="ml-auto flex h-9 w-9 items-center justify-center rounded-full bg-accent text-sm font-semibold text-white"
-          >
-            {initiale}
-          </button>
+          <MenuCompte initiale={initiale} onEntreprise={() => aller("marque")} />
         </header>
         <div className="flex min-h-0 flex-1">{children(ouvrir)}</div>
       </div>
@@ -294,5 +327,68 @@ function BoutonNav({
         </>
       )}
     </button>
+  );
+}
+
+function MenuCompte({ initiale, onEntreprise }: { initiale: string; onEntreprise: () => void }) {
+  const client = useQueryClient();
+  const moi = client.getQueryData<Moi>(["moi"]);
+  const [ouvert, setOuvert] = useState(false);
+  const zone = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!ouvert) return;
+    const fermer = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !zone.current?.contains(e.target as Node)) setOuvert(false);
+    };
+    document.addEventListener("mousedown", fermer);
+    document.addEventListener("keydown", fermer);
+    return () => {
+      document.removeEventListener("mousedown", fermer);
+      document.removeEventListener("keydown", fermer);
+    };
+  }, [ouvert]);
+
+  const deconnecter = async () => {
+    try {
+      await api.deconnexion();
+    } finally {
+      changerDeCompte(client, null);
+    }
+  };
+
+  return (
+    <div ref={zone} className="relative ml-auto">
+      <button
+        onClick={() => setOuvert((o) => !o)}
+        aria-label="Votre compte"
+        aria-expanded={ouvert}
+        aria-haspopup="menu"
+        className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-sm font-semibold text-white"
+      >
+        {initiale}
+      </button>
+      {ouvert && (
+        <div role="menu" className="absolute right-0 z-30 mt-2 w-64 rounded-2xl border border-bordure bg-fond p-2 shadow-lg">
+          <div className="px-3 py-2">
+            <p className="truncate text-sm font-medium">{moi?.entreprise || "Votre entreprise"}</p>
+            <p className="truncate text-xs text-doux">{moi?.email}</p>
+          </div>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOuvert(false);
+              onEntreprise();
+            }}
+            className="w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-fond-survol"
+          >
+            Votre entreprise
+          </button>
+          <button role="menuitem" onClick={deconnecter} className="w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-fond-survol">
+            Se déconnecter
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

@@ -150,7 +150,7 @@ def profil(**champs):
 
     valeurs = dict(nom="", site="", secteur="", description="", cible="", ton="", concurrents="",
                    theme_id="neutral", detected_sector="", theme_confirmed=False, missions_suggerees=[])
-    return Marque(id=1, **{**valeurs, **champs})
+    return Marque(**{**valeurs, **champs})
 
 
 def detection_cuisine(**champs):

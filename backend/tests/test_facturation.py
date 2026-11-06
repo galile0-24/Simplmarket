@@ -25,6 +25,9 @@ def stripe_test(monkeypatch):
     monkeypatch.setattr(facturation, "settings", lambda: reglages())
 
 
+ESPACE = uuid.uuid4()
+
+
 class Session:
     """Session en mémoire : objets rangés par (classe, clé)."""
 
@@ -33,12 +36,15 @@ class Session:
         for o in objets:
             self.add(o)
         self.resultat, self.commits = resultat, 0
+        self.info = {"espace": ESPACE}
 
     def add(self, o):
         cle = getattr(o, "fournisseur", None) or getattr(o, "id", None) or 1
         self.objets[(type(o), cle)] = o
 
     async def get(self, modele, cle, with_for_update=False):
+        if isinstance(cle, dict):
+            cle = next((v for k, v in cle.items() if k != "espace_id"), 1)
         return self.objets.get((modele, cle))
 
     async def scalar(self, requete):
@@ -71,7 +77,7 @@ def test_credit_d_abord_puis_facture():
 
 
 def test_moyen_enregistre_autorise_tous_les_modeles():
-    avec_moyen = Session(CompteFacturation(id=1, moyen_defaut="pm_1"))
+    avec_moyen = Session(CompteFacturation(moyen_defaut="pm_1"))
     assert asyncio.run(credits.fournisseurs_autorises(avec_moyen)) is None
 
 
@@ -109,7 +115,7 @@ def test_facture_mensuelle_prelevee(monkeypatch):
         "finalize": {"id": "in_1", "number": "SM-0001", "total": 1680, "hosted_invoice_url": "https://h", "invoice_pdf": "https://p"},
         "pay": {"status": "paid"},
     })
-    session = Session(CompteFacturation(id=1, stripe_client="cus_1", moyen_defaut="pm_1"))
+    session = Session(CompteFacturation(stripe_client="cus_1", moyen_defaut="pm_1"))
     facture = asyncio.run(facturation.facturer_mois(session, "2026-10"))
     assert (facture.numero, facture.montant_ht, facture.tva, facture.montant_ttc, facture.statut) == (
         "SM-0001", 14.0, 2.8, 16.8, "payee")
@@ -124,14 +130,14 @@ def test_facture_mensuelle_prelevee(monkeypatch):
 def test_facture_sans_moyen_envoyee_par_email_et_refus(monkeypatch):
     conso(monkeypatch, LIGNES)
     appels = faux_stripe(monkeypatch, {"finalize": {"id": "in_2", "total": 1680}})
-    session = Session(CompteFacturation(id=1, stripe_client="cus_1"))
+    session = Session(CompteFacturation(stripe_client="cus_1"))
     facture = asyncio.run(facturation.facturer_mois(session, "2026-10"))
     envoi = next(a for a in appels if a[1] == "invoices")
     assert envoi[2]["collection_method"] == "send_invoice" and envoi[2]["days_until_due"] == "15"
     assert any(a[1].endswith("/send") for a in appels) and facture.statut == "a_payer"
 
     faux_stripe(monkeypatch, {"finalize": {"id": "in_3", "total": 1680}}, echec="/pay")
-    session = Session(CompteFacturation(id=1, stripe_client="cus_1", moyen_defaut="pm_1"))
+    session = Session(CompteFacturation(stripe_client="cus_1", moyen_defaut="pm_1"))
     facture = asyncio.run(facturation.facturer_mois(session, "2026-10"))
     assert facture.statut == "echec" and "refusée" in facture.erreur
 
@@ -157,7 +163,7 @@ def test_webhook_facture_payee_puis_refusee():
 def test_premier_moyen_enregistre_devient_celui_par_defaut(monkeypatch):
     page = {"mode": "setup", "customer": "cus_1", "setup_intent": {"status": "succeeded", "payment_method": "pm_sepa"}}
     appels = faux_stripe(monkeypatch, {"cs_1": page})
-    session = Session(CompteFacturation(id=1, stripe_client="cus_1"))
+    session = Session(CompteFacturation(stripe_client="cus_1"))
     assert asyncio.run(facturation.confirmer_moyen(session, "cs_1")) == "pm_sepa"
     assert session.objets[(CompteFacturation, 1)].moyen_defaut == "pm_sepa"
     assert ("POST", "customers/cus_1", {"invoice_settings[default_payment_method]": "pm_sepa"}, None) in appels

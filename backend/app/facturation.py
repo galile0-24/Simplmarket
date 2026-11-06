@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 
 from .config import settings
 from .credits import ErreurPaiement, facturation_active, stripe
-from .db import AlerteBudget, CompteFacturation, Consommation, Facture, Recharge
+from .db import AlerteBudget, CompteFacturation, Consommation, Facture, Recharge, cle_espace, espace_de
 from .generation import FOURNISSEURS
 
 log = logging.getLogger(__name__)
@@ -42,9 +42,9 @@ def periode_precedente(moment: datetime) -> str:
 
 
 async def compte(session) -> CompteFacturation:
-    c = await session.get(CompteFacturation, 1)
+    c = await session.get(CompteFacturation, cle_espace(session))
     if c is None:
-        c = CompteFacturation(id=1)
+        c = CompteFacturation(**cle_espace(session))
         session.add(c)
         await session.flush()
     return c
@@ -124,7 +124,7 @@ async def confirmer_moyen(session, stripe_session: str) -> str | None:
 
 
 async def moyens(session) -> list[dict]:
-    c = await session.get(CompteFacturation, 1)
+    c = await session.get(CompteFacturation, cle_espace(session))
     if not facturation_active() or not c or not c.stripe_client:
         return []
     liste = await stripe("GET", f"customers/{c.stripe_client}/payment_methods", params={"limit": 20})
@@ -211,7 +211,7 @@ async def taux_tva(session) -> str:
         taux = await stripe("POST", "tax_rates", {
             "display_name": "TVA", "percentage": f"{settings().tva * 100:g}", "inclusive": "false",
             "country": "FR", "jurisdiction": "FR",
-        }, idempotence=f"tva-{settings().tva}")
+        }, idempotence=f"tva-{espace_de(session)}-{settings().tva}")
         c.taux_tva_stripe = taux["id"]
         await session.commit()
     return c.taux_tva_stripe
@@ -240,7 +240,7 @@ async def facturer_mois(session, periode: str) -> Facture | None:
             "customer": client, "currency": "eur", "amount": str(round(l["montant_ht"] * 100)),
             "description": f"Missions {nom_mois} : modèle {l['nom']} ({l['appels']} appels)",
             "tax_rates[0]": tva, "metadata[periode]": periode,
-        }, idempotence=f"ligne-{periode}-{l['fournisseur']}")
+        }, idempotence=f"ligne-{client}-{periode}-{l['fournisseur']}")
     prelevement = bool(c.moyen_defaut)
     champs = {
         "customer": client, "currency": "eur", "auto_advance": "true",
@@ -253,8 +253,8 @@ async def facturer_mois(session, periode: str) -> Facture | None:
         champs["days_until_due"] = str(settings().delai_paiement_jours)
     if c.tva_intracom:
         champs |= {"custom_fields[0][name]": "N° TVA intracom.", "custom_fields[0][value]": c.tva_intracom}
-    brouillon = await stripe("POST", "invoices", champs, idempotence=f"facture-{periode}")
-    finale = await stripe("POST", f"invoices/{brouillon['id']}/finalize", idempotence=f"finaliser-{periode}")
+    brouillon = await stripe("POST", "invoices", champs, idempotence=f"facture-{client}-{periode}")
+    finale = await stripe("POST", f"invoices/{brouillon['id']}/finalize", idempotence=f"finaliser-{client}-{periode}")
     facture = Facture(
         periode=periode, numero=finale.get("number") or "", montant_ht=ht, statut="a_payer",
         tva=round(ht * settings().tva, 2),
@@ -267,11 +267,11 @@ async def facturer_mois(session, periode: str) -> Facture | None:
     await session.commit()
     try:
         if prelevement:
-            payee = await stripe("POST", f"invoices/{finale['id']}/pay", idempotence=f"payer-{periode}")
+            payee = await stripe("POST", f"invoices/{finale['id']}/pay", idempotence=f"payer-{client}-{periode}")
             if payee.get("status") == "paid":
                 facture.statut, facture.payee_le = "payee", datetime.now(timezone.utc)
         else:
-            await stripe("POST", f"invoices/{finale['id']}/send", idempotence=f"envoyer-{periode}")
+            await stripe("POST", f"invoices/{finale['id']}/send", idempotence=f"envoyer-{client}-{periode}")
     except ErreurPaiement as e:
         # Carte refusée, mandat SEPA en attente… Stripe relance ; le webhook mettra le statut à jour.
         facture.statut, facture.erreur = "echec", str(e)
@@ -284,6 +284,11 @@ async def evenement_stripe(session, evenement: dict) -> None:
     objet = evenement.get("data", {}).get("object", {})
     genre = evenement.get("type")
     if genre == "checkout.session.completed" and objet.get("mode") == "setup":
+        # Session système : le client Stripe désigne l'espace.
+        c = await session.scalar(select(CompteFacturation).where(CompteFacturation.stripe_client == objet.get("customer")))
+        if c is None:
+            return
+        session.info["espace"] = c.espace_id
         await confirmer_moyen(session, objet["id"])
     elif genre in ("invoice.paid", "invoice.payment_failed"):
         facture = await session.scalar(select(Facture).where(Facture.stripe_facture == objet.get("id")))
@@ -328,7 +333,7 @@ async def verifier_alertes(session, maintenant: datetime | None = None) -> list[
         return []
     depense = (await consommation_du_mois(session, periode))["total_eur"]
     declenchees = [a for a in a_verifier if depense >= a.seuil_eur]
-    c = await session.get(CompteFacturation, 1)
+    c = await session.get(CompteFacturation, cle_espace(session))
     r = settings()
     for a in declenchees:
         a.periode_declenchee, a.declenchee_le = periode, maintenant

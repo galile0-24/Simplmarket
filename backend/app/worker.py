@@ -9,6 +9,7 @@ import socket
 import time
 import uuid
 from datetime import date, datetime, timezone
+from functools import partial
 
 from arq import Retry, cron, func
 from arq.connections import RedisSettings
@@ -16,7 +17,7 @@ from prometheus_client import Counter, Histogram, start_http_server
 from sqlalchemy import select
 
 from .config import settings
-from .db import STATUTS_FINAUX, Affectation, Job, creer_moteur, creer_sessions, initialiser
+from .db import STATUTS_FINAUX, Affectation, AlerteBudget, Espace, Job, creer_moteur, creer_sessions, initialiser
 from .generation import ErreurDefinitive, ErreurTemporaire
 from .graphe import GRAPHE
 from .benchmarks import actualiser as actualiser_benchmarks
@@ -58,10 +59,13 @@ async def _historique(session, job: Job) -> str:
 
 async def traiter_job(ctx: dict, job_id: str) -> None:
     pod = socket.gethostname()
-    async with ctx["sessions"]() as session:
+    async with ctx["sessions"](info={"systeme": True}) as session:
         job = await session.get(Job, uuid.UUID(job_id))
         if job is None or job.statut in STATUTS_FINAUX:
             return
+        # Tout ce qui suit (historique, modèles choisis, crédits, consommation) appartient au client de la tâche.
+        session.info["espace"] = job.espace_id
+        sessions_client = partial(ctx["sessions"], info={"espace": job.espace_id})
 
         if job.statut == "en_cours":
             JOBS_REPRIS.inc()
@@ -93,7 +97,7 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
             chrono.update(debut=_maintenant(), t=time.monotonic())
 
         async def collecter(cle: str, demande: str, contexte: str) -> str:
-            return await donnees_seo(ctx["sessions"], demande, contexte) if cle == "seo" else ""
+            return await donnees_seo(sessions_client, demande, contexte) if cle == "seo" else ""
 
         etat = {
             "demande": job.demande,
@@ -153,16 +157,30 @@ def _echouer(job: Job, message: str) -> None:
 async def facture_mensuelle(ctx: dict) -> None:
     """Le 1er du mois : facture de la consommation du mois écoulé non payée par un crédit prépayé."""
     periode = facturation.periode_precedente(datetime.now(timezone.utc))
-    async with ctx["sessions"]() as session:
-        facture = await facturation.facturer_mois(session, periode)
-        if facture:
-            log.info("Facture %s : %.2f € TTC (%s)", periode, facture.montant_ttc, facture.statut)
+    for espace in await _espaces(ctx):
+        async with ctx["sessions"](info={"espace": espace}) as session:
+            try:
+                facture = await facturation.facturer_mois(session, periode)
+            except Exception:
+                # Un client en erreur n'empêche pas de facturer les autres ; le cron réessaie (idempotent).
+                log.exception("Facture %s de l'espace %s impossible", periode, espace)
+                continue
+            if facture:
+                log.info("Facture %s de %s : %.2f € TTC (%s)", periode, espace, facture.montant_ttc, facture.statut)
 
 
 async def alertes_budget(ctx: dict) -> None:
-    async with ctx["sessions"]() as session:
-        for alerte in await facturation.verifier_alertes(session):
-            log.info("Alerte de budget franchie : %.0f €", alerte.seuil_eur)
+    for espace in await _espaces(ctx, avec_alertes=True):
+        async with ctx["sessions"](info={"espace": espace}) as session:
+            for alerte in await facturation.verifier_alertes(session):
+                log.info("Alerte de budget franchie (%s) : %.0f €", espace, alerte.seuil_eur)
+
+
+async def _espaces(ctx: dict, avec_alertes: bool = False) -> list[uuid.UUID]:
+    """Les clients à traiter par une tâche planifiée (ceux qui ont une alerte, pour les alertes)."""
+    async with ctx["sessions"](info={"systeme": True}) as session:
+        requete = select(AlerteBudget.espace_id).distinct() if avec_alertes else select(Espace.id)
+        return list((await session.scalars(requete)).all())
 
 
 async def demarrage(ctx: dict) -> None:

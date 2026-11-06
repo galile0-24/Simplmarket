@@ -14,7 +14,7 @@ import httpx
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .config import settings
-from .db import ConnexionGoogle
+from .db import ConnexionGoogle, cle_espace
 
 AUTORISATION = "https://accounts.google.com/o/oauth2/v2/auth"
 JETON = "https://oauth2.googleapis.com/token"
@@ -393,7 +393,7 @@ async def donnees_seo(sessions: async_sessionmaker, demande: str, contexte: str)
             parties.append(f"PageSpeed indisponible pour {url} : {e}")
 
     async with sessions() as session:
-        connexion = await session.get(ConnexionGoogle, 1)
+        connexion = await session.get(ConnexionGoogle, cle_espace(session))
     if connexion and connexion.site_search_console:
         try:
             jeton = await jeton_acces(connexion.jeton)

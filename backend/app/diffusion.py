@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from . import reseaux
 from .config import settings
-from .db import ConnexionReseau, Publication
+from .db import ConnexionReseau, Publication, cle_espace
 from .reseaux import ErreurReseau
 
 log = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ NOMS_RESEAUX = {"facebook": "Facebook", "instagram": "Instagram", "linkedin": "L
 
 async def connexion(session, plateforme: str, exiger: bool = True) -> ConnexionReseau | None:
     """Le compte connecté, s'il est encore valable ; lève ErreurReseau sinon (si exiger)."""
-    c = await session.get(ConnexionReseau, plateforme)
+    c = await session.get(ConnexionReseau, cle_espace(session, plateforme=plateforme))
     if c is None:
         if exiger:
             raise ErreurReseau(f"Aucun compte {reseaux.PLATEFORMES[plateforme]} connecté (onglet Connexions).")
@@ -55,10 +55,12 @@ def pret_a_publier(c: ConnexionReseau | None, reseau: str) -> bool:
 
 async def publier(sessions: async_sessionmaker, publication_id: uuid.UUID) -> None:
     """Publie un post programmé ; l'erreur éventuelle est enregistrée pour être montrée au client."""
-    async with sessions() as session:
+    async with sessions(info={"systeme": True}) as session:
         p = await session.get(Publication, publication_id)
         if p is None or p.statut != "programmee":
             return
+        # La suite (compte connecté) se lit dans l'espace du client de la publication.
+        session.info["espace"] = p.espace_id
         try:
             c = await connexion(session, COMPTE_DU_RESEAU[p.plateforme])
             if not pret_a_publier(c, p.plateforme):

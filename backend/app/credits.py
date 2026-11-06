@@ -16,7 +16,7 @@ import httpx
 from sqlalchemy import select
 
 from .config import settings
-from .db import CompteFacturation, Credit, Recharge
+from .db import CompteFacturation, Credit, Recharge, cle_espace, espace_de
 
 STRIPE = "https://api.stripe.com/v1"
 MONTANT_MIN, MONTANT_MAX = 5, 500
@@ -109,8 +109,11 @@ async def crediter(session, recharge_id: uuid.UUID, stripe_session: str) -> Rech
     if recharge is None or recharge.stripe_session != stripe_session:
         return None
     if recharge.statut != "payee":
-        credit = await session.get(Credit, recharge.fournisseur, with_for_update=True) or Credit(
-            fournisseur=recharge.fournisseur, solde_eur=0, reference_eur=0, total_recharge_eur=0)
+        # Appel depuis le webhook (session système) : le crédit va à l'espace de la recharge.
+        session.info["espace"] = recharge.espace_id
+        cle = cle_espace(session, fournisseur=recharge.fournisseur)
+        credit = await session.get(Credit, cle, with_for_update=True) or Credit(
+            **cle, solde_eur=0, reference_eur=0, total_recharge_eur=0)
         credit.solde_eur = max(credit.solde_eur, 0) + recharge.montant_eur
         credit.reference_eur = credit.solde_eur
         credit.total_recharge_eur += recharge.montant_eur
@@ -144,9 +147,9 @@ def verifier_signature(corps: bytes, entete: str, secret: str, maintenant: float
 async def decompter(session, fournisseur: str, montant: float | None) -> str | None:
     """Paie un appel : par le crédit prépayé du modèle s'il en reste (le solde peut passer légèrement sous zéro),
     sinon sur la facture du mois. Renvoie « credit », « facture », ou None hors facturation."""
-    if not montant or not facturation_active():
+    if not montant or not facturation_active() or espace_de(session) is None:
         return None
-    credit = await session.get(Credit, fournisseur, with_for_update=True)
+    credit = await session.get(Credit, cle_espace(session, fournisseur=fournisseur), with_for_update=True)
     if credit is None or credit.solde_eur <= 0:
         return "facture"
     credit.solde_eur -= montant
@@ -158,7 +161,7 @@ async def fournisseurs_autorises(session) -> set[str] | None:
     désactivée ou qu'un moyen de paiement est enregistré (le reste part sur la facture du mois)."""
     if not facturation_active():
         return None
-    compte = await session.get(CompteFacturation, 1)
+    compte = await session.get(CompteFacturation, cle_espace(session))
     if compte and compte.moyen_defaut:
         return None
     return {c.fournisseur for c in await session.scalars(select(Credit).where(Credit.solde_eur > 0))}

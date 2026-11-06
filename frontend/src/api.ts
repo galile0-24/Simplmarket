@@ -482,11 +482,63 @@ export interface MoyenPaiement {
   defaut: boolean;
 }
 
+export interface Moi {
+  email: string;
+  entreprise: string;
+}
+
+export type NiveauRgpd = "fort" | "encadre" | "risque";
+
+export interface FournisseurAudit {
+  cle: Fournisseur;
+  nom: string;
+  modele: string;
+  editeur: string;
+  rgpd: NiveauRgpd;
+  hebergement: string;
+  entrainement: string;
+  resume: string;
+  qualite: number;
+  cout_mission_eur: number;
+}
+
+export interface Vitrine {
+  fournisseurs: FournisseurAudit[];
+  packs: number[];
+  mode_demo: boolean;
+}
+
+export interface DemandeAudit {
+  activite: string;
+  missions_par_mois: number;
+  donnees: "aucune" | "clients" | "sensibles";
+  priorite: "qualite" | "cout" | "souverainete";
+  precisions: string;
+}
+
+export interface Conseil {
+  principal: FournisseurAudit;
+  secours: FournisseurAudit | null;
+  pourquoi: string[];
+  vigilance: string[];
+  budget_mensuel_eur: number;
+  pack_eur: number | null;
+  formule: string;
+  donnees: DemandeAudit["donnees"];
+}
+
+// Émis quand l'API répond 401 (session expirée ou déconnexion ailleurs) : l'appli affiche l'écran de connexion.
+export const EVENEMENT_DECONNECTE = "simplmarket:deconnecte";
+
 async function requete<T>(chemin: string, init?: RequestInit): Promise<T> {
   const reponse = await fetch(`/api${chemin}`, {
     headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
     ...init,
   });
+  if (reponse.status === 401 && !chemin.startsWith("/auth/")) {
+    window.dispatchEvent(new Event(EVENEMENT_DECONNECTE));
+  }
   if (!reponse.ok) {
     // FastAPI renvoie {"detail": "..."} : on affiche le message seul quand il est lisible.
     const texte = await reponse.text();
@@ -503,6 +555,16 @@ async function requete<T>(chemin: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   info: () => requete<Info>("/info"),
+  moi: () => requete<Moi>("/auth/moi"),
+  etape: (email: string) =>
+    requete<{ suite: "connexion" | "inscription" }>("/auth/etape", { method: "POST", body: JSON.stringify({ email }) }),
+  vitrine: () => requete<Vitrine>("/audit/fournisseurs"),
+  audit: (demande: DemandeAudit) => requete<Conseil>("/audit", { method: "POST", body: JSON.stringify(demande) }),
+  connexion: (email: string, mot_de_passe: string) =>
+    requete<Moi>("/auth/connexion", { method: "POST", body: JSON.stringify({ email, mot_de_passe }) }),
+  inscription: (email: string, mot_de_passe: string, entreprise: string) =>
+    requete<Moi>("/auth/inscription", { method: "POST", body: JSON.stringify({ email, mot_de_passe, entreprise }) }),
+  deconnexion: () => requete<void>("/auth/deconnexion", { method: "POST" }),
   agents: () => requete<Agent[]>("/agents"),
   banc: () => requete<Remplacant[]>("/banc"),
   // Clé : un agent, « auto » (entraîneur) ou « relecture » (gardien).

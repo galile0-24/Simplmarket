@@ -3,6 +3,11 @@ server {
     listen 80;
     root /usr/share/nginx/html;
 
+    # Métriques internes : lues par Prometheus directement sur api:8000, jamais exposées au public.
+    location /api/metrics {
+        return 404;
+    }
+
     location /api/ {
         proxy_pass ${API_URL}/;
         proxy_set_header Host $host;

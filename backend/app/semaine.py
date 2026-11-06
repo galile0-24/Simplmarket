@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 import httpx
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .config import settings
@@ -131,10 +131,9 @@ async def importer(sessions: async_sessionmaker, forcer: bool = False, aujourdhu
     if not active():
         return
     debut, fin = periode(aujourdhui or date.today())
-    async with sessions() as session:
-        # L'équipe de la semaine n'habille que le thème football : inutile de la chercher sinon.
-        marque = await session.get(Marque, 1)
-        if marque is None or marque.theme_id != "football":
+    async with sessions(info={"systeme": True}) as session:
+        # L'équipe de la semaine n'habille que le thème football : inutile de la chercher si aucun client ne l'a.
+        if not await session.scalar(select(Marque.espace_id).where(Marque.theme_id == "football").limit(1)):
             return
         semaine = await session.get(Semaine, fin)
         if semaine and semaine.statut == "pret" and not forcer:
