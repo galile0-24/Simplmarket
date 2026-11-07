@@ -173,7 +173,12 @@ export interface PublicationReseau {
   erreur: string | null;
 }
 
+export type StatutBoite = "a_traiter" | "traite" | "ignore";
+
 export interface ElementBoite {
+  // Ligne de la boîte (null pour les exemples de la démo).
+  cle: string | null;
+  statut: StatutBoite;
   plateforme: Reseau;
   type: "commentaire" | "message";
   id: string;
@@ -183,6 +188,15 @@ export interface ElementBoite {
   contexte: string;
   lien: string | null;
   exemple: boolean;
+}
+
+export interface PageBoite {
+  elements: ElementBoite[];
+  erreurs: string[];
+  exemples: boolean;
+  compteurs: Record<StatutBoite, number>;
+  suite: boolean;
+  quota_atteint: boolean;
 }
 
 export interface StatReseau {
@@ -599,7 +613,13 @@ export const api = {
   creerCampagneReseau: (jobId: string, plateforme: "meta" | "linkedin") =>
     requete<CampagneAds>(`/jobs/${jobId}/campagne-reseau`, { method: "POST", body: JSON.stringify({ plateforme }) }),
   statistiquesReseaux: () => requete<{ plateformes: StatReseau[]; erreurs: string[] }>("/reseaux/statistiques"),
-  boite: () => requete<{ elements: ElementBoite[]; erreurs: string[]; exemples: boolean }>("/boite"),
+  boite: (statut: StatutBoite, plateforme: Reseau | null, page: number) =>
+    requete<PageBoite>(
+      `/boite?${new URLSearchParams({ statut, page: String(page), ...(plateforme ? { plateforme } : {}) })}`,
+    ),
+  actualiserBoite: () => requete<void>("/boite/actualiser", { method: "POST" }),
+  statutBoite: (cles: string[], statut: StatutBoite) =>
+    requete<{ modifies: number }>("/boite/statut", { method: "POST", body: JSON.stringify({ cles, statut }) }),
   repondre: (element: ElementBoite, texte: string) =>
     requete<void>("/boite/repondre", {
       method: "POST",

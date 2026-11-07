@@ -13,8 +13,8 @@ from typing import Literal
 
 from arq import create_pool
 from arq.connections import RedisSettings
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from prometheus_client import Counter, make_asgi_app
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, select, text
@@ -29,7 +29,7 @@ from .apercu import AGENTS_PUBLIES, Apercu, preparer
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .detection import MISSIONS_GENERIQUES, Detection, appliquer, detecter, normaliser
 from .themes import CATALOGUE, CLES_INTERNES, SECTEURS_SENSIBLES, THEME_PAR_DEFAUT, Theme
-from . import audit, auth, credits, diffusion, facturation, google, reseaux
+from . import audit, auth, boite, credits, diffusion, facturation, google, reseaux
 from .auth import exiger_connexion
 from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Publication, JoueurSemaine, Marque, Objectif, Semaine, cle_espace, creer_moteur, creer_sessions, initialiser
 
@@ -1288,6 +1288,9 @@ async def statistiques_reseaux(session=Depends(session_db)):
 
 
 class ElementBoite(BaseModel):
+    # Identifiant de la ligne dans la boîte (None pour les exemples de la démo).
+    cle: str | None
+    statut: str
     plateforme: str
     type: str
     id: str
@@ -1299,22 +1302,73 @@ class ElementBoite(BaseModel):
     exemple: bool
 
 
+StatutBoite = Literal["a_traiter", "traite", "ignore"]
+
+
 class BoiteSortie(BaseModel):
     elements: list[ElementBoite]
     erreurs: list[str]
     exemples: bool
+    compteurs: dict[str, int]
+    # Il reste des éléments après cette page.
+    suite: bool
+    # Quota du jour atteint : les nouveaux messages ne sont plus enregistrés jusqu'à demain.
+    quota_atteint: bool
 
 
 @app.get("/boite", response_model=BoiteSortie)
-async def lire_boite(session=Depends(session_db)):
-    """Commentaires et messages de Facebook, Instagram et LinkedIn, regroupés."""
-    return await diffusion.boite(session, demo=settings().generateur == "simule")
+async def lire_boite(request: Request, statut: StatutBoite = "a_traiter", plateforme: Reseau | None = None,
+                     page: int = Query(0, ge=0, le=10_000), session=Depends(session_db)):
+    """Commentaires et messages de Facebook, Instagram et LinkedIn, gardés en base, par statut et par page."""
+    return await boite.lire(session, request.app.state.file, statut, plateforme, page, par_page=30,
+                            demo=settings().generateur == "simule")
+
+
+@app.post("/boite/actualiser", status_code=204)
+async def actualiser_boite(request: Request, session=Depends(session_db)):
+    """Relève tout de suite les réseaux du client (au plus une fois par minute)."""
+    await boite.releve_manuelle(session, request.app.state.file)
+
+
+class StatutEntree(BaseModel):
+    cles: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    statut: StatutBoite
+
+
+@app.post("/boite/statut")
+async def statut_boite(entree: StatutEntree, session=Depends(session_db)):
+    """Marque des éléments comme traités, ignorés, ou de nouveau à traiter."""
+    return {"modifies": await boite.changer_statut(session, entree.cles, entree.statut)}
+
+
+@app.get("/reseaux/meta/webhook", response_class=PlainTextResponse)
+async def verifier_webhook_meta(request: Request):
+    """Vérification de l'abonnement par Meta : on renvoie le défi si le jeton est le bon."""
+    p = request.query_params
+    jeton = settings().meta_webhook_jeton
+    if not jeton or p.get("hub.mode") != "subscribe" or not secrets.compare_digest(p.get("hub.verify_token", ""), jeton):
+        raise HTTPException(403, "Jeton de vérification invalide")
+    return p.get("hub.challenge", "")
+
+
+@app.post("/reseaux/meta/webhook", status_code=200)
+async def webhook_meta(request: Request):
+    """Commentaires et messages reçus en direct, signés par Meta avec le secret de l'appli."""
+    corps = await request.body()
+    if not boite.signature_valide(settings().meta_app_secret, corps, request.headers.get("x-hub-signature-256")):
+        raise HTTPException(401, "Signature invalide")
+    try:
+        donnees = json.loads(corps)
+    except ValueError:
+        raise HTTPException(400, "Contenu illisible")
+    await boite.recevoir_webhook_meta(request.app.state.sessions, donnees)
+    return {"ok": True}
 
 
 class ReponseEntree(BaseModel):
     plateforme: Reseau
     type: Literal["commentaire", "message"]
-    id: str
+    id: str = Field(min_length=1, max_length=300)
     texte: str = Field(min_length=1, max_length=2000)
 
 
@@ -1324,6 +1378,8 @@ async def repondre_boite(entree: ReponseEntree, session=Depends(session_db)):
         await diffusion.repondre(session, entree.plateforme, entree.type, entree.id, entree.texte)
     except reseaux.ErreurReseau as e:
         raise _erreur_reseau(e) from e
+    # Répondu : l'élément quitte la liste « à traiter ».
+    await boite.marquer_repondu(session, entree.plateforme, entree.type, entree.id)
 
 
 class SuggestionEntree(BaseModel):

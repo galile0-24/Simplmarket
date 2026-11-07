@@ -196,7 +196,7 @@ async def meta_boite(donnees: dict) -> list[dict]:
     """Commentaires récents (Facebook, Instagram) et messages (Messenger, Instagram Direct)."""
     jeton, page_id, elements = donnees["page_jeton"], donnees["page_id"], []
     feed = await graph("GET", f"{page_id}/feed", jeton, limit=10,
-                       fields="message,permalink_url,comments.limit(10){id,from,message,created_time}")
+                       fields="message,permalink_url,comments.order(reverse_chronological).limit(50){id,from,message,created_time}")
     for post in feed.get("data", []):
         for c in post.get("comments", {}).get("data", []):
             elements.append({"plateforme": "facebook", "type": "commentaire", "id": c["id"],
@@ -205,7 +205,7 @@ async def meta_boite(donnees: dict) -> list[dict]:
                              "lien": post.get("permalink_url")})
     if donnees.get("ig_id"):
         medias = await graph("GET", f"{donnees['ig_id']}/media", jeton, limit=10,
-                             fields="caption,permalink,comments.limit(10){id,username,text,timestamp}")
+                             fields="caption,permalink,comments.limit(50){id,username,text,timestamp}")
         for m in medias.get("data", []):
             for c in m.get("comments", {}).get("data", []):
                 elements.append({"plateforme": "instagram", "type": "commentaire", "id": c["id"],
@@ -213,7 +213,7 @@ async def meta_boite(donnees: dict) -> list[dict]:
                                  "date": c.get("timestamp"), "contexte": (m.get("caption") or "")[:80],
                                  "lien": m.get("permalink")})
     for canal in ("messenger", "instagram") if donnees.get("ig_id") else ("messenger",):
-        conversations = await graph("GET", f"{page_id}/conversations", jeton, platform=canal, limit=10,
+        conversations = await graph("GET", f"{page_id}/conversations", jeton, platform=canal, limit=25,
                                     fields="participants,messages.limit(1){message,from,created_time}")
         for conv in conversations.get("data", []):
             dernier = (conv.get("messages", {}).get("data") or [{}])[0]

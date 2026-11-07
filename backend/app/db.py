@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, String, Text, UniqueConstraint, event, func, text
+from sqlalchemy import Date, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, event, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.util import find_tables
@@ -340,6 +340,36 @@ class Publication(Locataire, Base):
     lien: Mapped[str] = mapped_column(Text, default="")
     erreur: Mapped[str | None] = mapped_column(Text)
     cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MessageEntrant(Locataire, Base):
+    """Un commentaire ou un message privé reçu sur un réseau social, gardé jusqu'à ce que le client l'ait traité.
+
+    Un commentaire est unique par son identifiant ; une conversation privée l'est par son auteur : un nouveau
+    message du même auteur remplace le précédent et repasse la conversation « à traiter ».
+    """
+
+    __tablename__ = "messages_entrants"
+    __table_args__ = (
+        UniqueConstraint("espace_id", "plateforme", "type", "id_externe", name="uq_message_entrant"),
+        # La boîte se lit par statut, du plus récent au plus ancien.
+        Index("ix_messages_entrants_liste", "espace_id", "statut", "date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # facebook, instagram ou linkedin ; commentaire ou message
+    plateforme: Mapped[str] = mapped_column(String(20))
+    type: Mapped[str] = mapped_column(String(20))
+    # Identifiant chez le réseau : celui du commentaire, ou celui de l'auteur pour un message privé.
+    id_externe: Mapped[str] = mapped_column(Text)
+    auteur: Mapped[str] = mapped_column(Text, default="")
+    texte: Mapped[str] = mapped_column(Text, default="")
+    contexte: Mapped[str] = mapped_column(Text, default="")
+    lien: Mapped[str | None] = mapped_column(Text)
+    date: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # a_traiter -> traite | ignore
+    statut: Mapped[str] = mapped_column(String(12), default="a_traiter")
+    recu_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Credit(Locataire, Base):

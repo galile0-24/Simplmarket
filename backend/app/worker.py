@@ -4,6 +4,7 @@ Lancement : arq app.worker.WorkerSettings
 Si le pod meurt en pleine tâche, ARQ la redonne à un autre worker, qui reprend
 après la dernière étape enregistrée en base.
 """
+import json
 import logging
 import socket
 import time
@@ -17,14 +18,14 @@ from prometheus_client import Counter, Histogram, start_http_server
 from sqlalchemy import select
 
 from .config import settings
-from .db import STATUTS_FINAUX, Affectation, AlerteBudget, Espace, Job, creer_moteur, creer_sessions, initialiser
+from .db import STATUTS_FINAUX, Affectation, AlerteBudget, ConnexionReseau, Espace, Job, creer_moteur, creer_sessions, initialiser
 from .generation import ErreurDefinitive, ErreurTemporaire
 from .graphe import GRAPHE
 from .benchmarks import actualiser as actualiser_benchmarks
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .credits import AUTORISES, fournisseurs_autorises
 from .diffusion import publier as publier_publication
-from . import facturation
+from . import boite, facturation
 from .google import donnees_seo
 from .semaine import active, importer, periode
 
@@ -176,6 +177,29 @@ async def alertes_budget(ctx: dict) -> None:
                 log.info("Alerte de budget franchie (%s) : %.0f €", espace, alerte.seuil_eur)
 
 
+async def relever_boites(ctx: dict) -> None:
+    """Toutes les 5 minutes : une relève par client ayant un compte Meta ou LinkedIn, répartie entre les workers.
+
+    L'identifiant de tâche contient le créneau : si la relève précédente d'un client n'a pas fini, elle n'est
+    pas doublée.
+    """
+    creneau = int(time.time() // 300)
+    async with ctx["sessions"](info={"systeme": True}) as session:
+        espaces = (await session.scalars(
+            select(ConnexionReseau.espace_id).where(ConnexionReseau.plateforme.in_(("meta", "linkedin"))).distinct()
+        )).all()
+    for espace in espaces:
+        await ctx["redis"].enqueue_job("relever_boite", str(espace), _job_id=f"boite-{espace}-{creneau}")
+
+
+async def relever_boite(ctx: dict, espace: str) -> None:
+    async with ctx["sessions"](info={"espace": uuid.UUID(espace)}) as session:
+        erreurs = await boite.relever(session)
+    if erreurs:
+        log.info("Relève de la boîte de %s : %s", espace, "; ".join(erreurs))
+    await ctx["redis"].set(f"boite-erreurs:{espace}", json.dumps(erreurs), ex=86400)
+
+
 async def _espaces(ctx: dict, avec_alertes: bool = False) -> list[uuid.UUID]:
     """Les clients à traiter par une tâche planifiée (ceux qui ont une alerte, pour les alertes)."""
     async with ctx["sessions"](info={"systeme": True}) as session:
@@ -203,13 +227,15 @@ async def arret(ctx: dict) -> None:
 
 class WorkerSettings:
     functions = [traiter_job, func(importer_semaine, timeout=1800, max_tries=1), func(benchmarks, max_tries=1),
-                 func(publier, max_tries=1)]
+                 func(publier, max_tries=1), func(relever_boite, max_tries=1, timeout=120)]
     cron_jobs = [
         cron(importer_semaine, weekday=0, hour=6, minute=0, timeout=1800, max_tries=1),
         cron(benchmarks, hour=5, minute=0, max_tries=1),
         cron(facture_mensuelle, day=1, hour=2, minute=0, max_tries=3),
         # Toutes les 15 minutes : une alerte ne part qu'une fois par mois et par seuil.
         cron(alertes_budget, minute={0, 15, 30, 45}, max_tries=1),
+        # Filet de sécurité du webhook Meta, et seule source pour LinkedIn (pas de webhook de commentaires).
+        cron(relever_boites, minute=set(range(0, 60, 5)), max_tries=1),
     ]
     on_startup = demarrage
     on_shutdown = arret

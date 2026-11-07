@@ -32,7 +32,7 @@ ECHECS_EMAIL, ECHECS_IP, FENETRE_ESSAIS = 10, 50, 15 * 60
 # La vitrine (page d'accueil publique) lit aussi les agents et l'audit.
 PUBLIQUES = {"/info", "/health", "/ready", "/auth/etape", "/auth/inscription", "/auth/connexion",
              "/auth/deconnexion", "/auth/moi", "/stripe/webhook", "/google/retour", "/audit",
-             "/audit/fournisseurs"}
+             "/audit/fournisseurs", "/reseaux/meta/webhook"}
 
 
 def hacher(mot_de_passe: str) -> str:

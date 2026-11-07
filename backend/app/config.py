@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     meta_app_secret: str = ""
     meta_redirect_uri: str = "http://localhost:8080/api/reseaux/meta/retour"
     meta_api_version: str = "v24.0"
+    # Webhook Meta (commentaires et messages en direct) : jeton choisi par vous, saisi aussi dans l'appli Meta.
+    meta_webhook_jeton: str = ""
+    # Boîte de réception : messages gardés au plus par client et par jour (protection contre le spam).
+    boite_quota_jour: int = 2000
     # LinkedIn (page entreprise, LinkedIn Ads) : application créée sur linkedin.com/developers.
     linkedin_client_id: str = ""
     linkedin_client_secret: str = ""

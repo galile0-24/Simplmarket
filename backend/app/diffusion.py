@@ -121,31 +121,6 @@ EXEMPLES = [
 ]
 
 
-async def boite(session, demo: bool) -> dict:
-    elements, erreurs, connecte = [], [], False
-    try:
-        c = await connexion(session, "meta", exiger=False)
-        if c and c.donnees.get("page_id"):
-            connecte = True
-            elements += await reseaux.meta_boite(c.donnees)
-    except ErreurReseau as e:
-        erreurs.append(str(e))
-    try:
-        c = await connexion(session, "linkedin", exiger=False)
-        if c and c.donnees.get("organisation"):
-            connecte = True
-            elements += await reseaux.linkedin_boite(c.donnees, c.jeton)
-    except ErreurReseau as e:
-        erreurs.append(str(e))
-    if not connecte and demo:
-        maintenant = datetime.now(timezone.utc)
-        return {"elements": [{**e, "date": (maintenant - timedelta(hours=i + 1)).isoformat(), "lien": None,
-                              "exemple": True} for i, e in enumerate(EXEMPLES)],
-                "erreurs": erreurs, "exemples": True}
-    elements.sort(key=lambda e: e.get("date") or "", reverse=True)
-    return {"elements": [{**e, "exemple": False} for e in elements], "erreurs": erreurs, "exemples": False}
-
-
 async def repondre(session, plateforme: str, type_: str, cible: str, texte: str) -> None:
     if cible.startswith("exemple-"):
         raise ErreurReseau("C'est un exemple de la démo : connectez vos comptes pour répondre à vos vrais clients.")
