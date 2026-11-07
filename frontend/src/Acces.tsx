@@ -93,7 +93,7 @@ export default function FenetreAcces({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#0b1220]/45 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fondu fixed inset-0 z-50 flex items-end justify-center bg-[#0b1220]/45 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onFermer()}
     >
       <div
@@ -101,7 +101,7 @@ export default function FenetreAcces({
         role="dialog"
         aria-modal="true"
         aria-labelledby="titre-acces"
-        className="relative w-full max-w-[420px] rounded-t-3xl bg-fond p-6 shadow-2xl sm:rounded-3xl sm:p-8"
+        className="fenetre-entree relative w-full max-w-[420px] rounded-t-3xl bg-fond p-6 shadow-2xl sm:rounded-3xl sm:p-8"
       >
         <button
           onClick={onFermer}

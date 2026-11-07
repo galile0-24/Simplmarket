@@ -61,7 +61,11 @@ export default function App() {
       />
     );
   }
-  return <Application />;
+  return (
+    <div className="entree-page">
+      <Application />
+    </div>
+  );
 }
 
 function Application() {
@@ -290,7 +294,8 @@ function Coquille({
           )}
           <MenuCompte initiale={initiale} onEntreprise={() => aller("marque")} />
         </header>
-        <div className="flex min-h-0 flex-1">{children(ouvrir)}</div>
+        {/* Chaque onglet entre en fondu : la clé relance l'animation à chaque changement. */}
+        <div key={onglet} className="entree-page flex min-h-0 flex-1">{children(ouvrir)}</div>
       </div>
     </div>
   );
@@ -369,7 +374,7 @@ function MenuCompte({ initiale, onEntreprise }: { initiale: string; onEntreprise
         {initiale}
       </button>
       {ouvert && (
-        <div role="menu" className="absolute right-0 z-30 mt-2 w-64 rounded-2xl border border-bordure bg-fond p-2 shadow-lg">
+        <div role="menu" className="fenetre-entree absolute right-0 z-30 mt-2 w-64 rounded-2xl border border-bordure bg-fond p-2 shadow-lg">
           <div className="px-3 py-2">
             <p className="truncate text-sm font-medium">{moi?.entreprise || "Votre entreprise"}</p>
             <p className="truncate text-xs text-doux">{moi?.email}</p>

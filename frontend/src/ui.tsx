@@ -258,6 +258,6 @@ export function ilYA(date: string) {
 }
 
 export const bouton =
-  "inline-flex h-10 items-center justify-center gap-2 rounded-full px-5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40";
-export const boutonPrincipal = `${bouton} bg-accent text-white hover:bg-accent-fort`;
+  "inline-flex h-10 items-center justify-center gap-2 rounded-full px-5 text-sm font-medium transition-all duration-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
+export const boutonPrincipal = `${bouton} bg-accent text-white shadow-[0_8px_20px_-10px_rgba(11,87,208,0.7)] hover:-translate-y-px hover:bg-accent-fort hover:shadow-[0_12px_24px_-10px_rgba(11,87,208,0.75)]`;
 export const boutonSecondaire = `${bouton} border border-bordure bg-fond text-accent hover:bg-accent-doux/50`;

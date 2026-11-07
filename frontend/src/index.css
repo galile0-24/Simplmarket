@@ -37,14 +37,30 @@
   --color-accent: var(--accent);
   --color-accent-fort: var(--accent-fort);
   --color-accent-doux: var(--accent-doux);
-  --font-sans: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, monospace;
+}
+
+/* Coins plus doux partout : chaque taille d'arrondi de Tailwind est relevée d'un cran. */
+@theme {
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-xl: 1.125rem;
+  --radius-2xl: 1.5rem;
+  --radius-3xl: 2rem;
 }
 
 body {
   background: var(--fond);
   color: var(--texte);
   -webkit-font-smoothing: antialiased;
+  font-feature-settings: "ss01", "cv11";
+}
+
+/* Titres serrés, à la manière de Vercel et Stripe. */
+h1,
+h2 {
+  letter-spacing: -0.035em;
 }
 
 ::selection {
@@ -163,8 +179,106 @@ body {
     transform: translateY(8px);
   }
 }
+
+/* Changement de page : la nouvelle page monte et se précise. */
+.entree-page {
+  animation: entree-page 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes entree-page {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+    filter: blur(6px);
+  }
+}
+
+/* Sections de la vitrine révélées au défilement. */
+.revele {
+  opacity: 0;
+  transform: translateY(28px);
+  transition:
+    opacity 0.8s cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 0.8s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.revele.visible {
+  opacity: 1;
+  transform: none;
+}
+
+/* Halos colorés flottants derrière le héros. */
+.halo {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(72px);
+  animation: flotter 16s ease-in-out infinite alternate;
+}
+@keyframes flotter {
+  50% {
+    transform: translate3d(36px, -28px, 0) scale(1.08);
+  }
+  100% {
+    transform: translate3d(-24px, 20px, 0) scale(0.96);
+  }
+}
+
+/* Trame de points, estompée sur les bords. */
+.trame {
+  background-image: radial-gradient(var(--bordure-forte) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 70% 65% at 50% 35%, #000 25%, transparent 75%);
+}
+
+/* Bandeau en biais, comme les sections de Stripe. */
+.oblique {
+  clip-path: polygon(0 3.5vw, 100% 0, 100% calc(100% - 3.5vw), 0 100%);
+}
+
+/* Cartes qui se soulèvent au survol. */
+.carte-vivante {
+  transition:
+    transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.25s,
+    border-color 0.25s;
+}
+.carte-vivante:hover {
+  transform: translateY(-4px);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--bordure));
+  box-shadow: 0 22px 44px -24px rgba(11, 87, 208, 0.4);
+}
+
+/* Fenêtres : le fond s'assombrit, la fenêtre arrive en douceur. */
+.fondu {
+  animation: fondu 0.25s ease both;
+}
+@keyframes fondu {
+  from {
+    opacity: 0;
+  }
+}
+.fenetre-entree {
+  animation: fenetre-entree 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes fenetre-entree {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.97);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .apparition {
+  .apparition,
+  .entree-page,
+  .halo,
+  .fondu,
+  .fenetre-entree {
     animation: none;
+  }
+  .revele {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .carte-vivante:hover {
+    transform: none;
   }
 }
