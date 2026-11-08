@@ -9,18 +9,20 @@ resource "azurerm_kubernetes_cluster" "principal" {
   sku_tier = "Free"
 
   default_node_pool {
-    name    = "sys"
-    vm_size = var.taille_noeud
-    # Le 2e nœud n'existe que pendant les pics.
+    name = "sys"
+    # La moins chère des VM autorisées par l'abonnement étudiant (pas de série B).
+    vm_size = "Standard_D2as_v4"
+    # Le 2e nœud n'existe que pendant les pics : le quota de l'abonnement s'arrête à 2.
     auto_scaling_enabled = true
-    min_count            = var.noeuds_min
-    max_count            = var.noeuds_max
-    zones                = var.zones
+    min_count            = 1
+    max_count            = 2
+    zones                = ["1", "2", "3"]
     vnet_subnet_id       = var.subnet_aks_id
-    max_pods             = var.pods_par_noeud
+    # AKS réserve de la mémoire en proportion du nombre de pods possibles (250 par défaut).
+    max_pods = 60
     # Disque sur le cache local de la VM : gratuit, plus rapide, et les nœuds n'ont aucun état à garder.
     os_disk_type    = "Ephemeral"
-    os_disk_size_gb = var.disque_noeud_go
+    os_disk_size_gb = 48
     # Nom temporaire exigé par Azure pour remplacer le pool lors d'un changement de taille.
     temporary_name_for_rotation = "systemp"
     tags                        = var.tags
@@ -49,24 +51,21 @@ resource "azurerm_kubernetes_cluster" "principal" {
 
   # Moindre privilège : l'API Kubernetes n'est joignable que depuis les adresses autorisées.
   api_server_access_profile {
-    authorized_ip_ranges = var.ips_api_autorisees
+    authorized_ip_ranges = var.ips_api
   }
 
-  # Un nœud inutile est rendu après 5 minutes (10 par défaut).
   auto_scaler_profile {
+    # Un nœud inutile est rendu après 5 minutes (10 par défaut).
     scale_down_unneeded        = "5m"
     scale_down_delay_after_add = "5m"
-    # Sinon un seul pod système ou un emptyDir suffit à garder le 2e nœud allumé, et donc à doubler le prix de la VM.
+    # Sinon un seul pod système ou un emptyDir suffit à garder le 2e nœud allumé, et à doubler le prix de la VM.
     skip_nodes_with_system_pods   = false
     skip_nodes_with_local_storage = false
   }
 
+  # KEDA : mise à l'échelle des workers selon le nombre de tâches.
   workload_autoscaler_profile {
     keda_enabled = true
-  }
-
-  key_vault_secrets_provider {
-    secret_rotation_enabled = true
   }
 
   # Correctifs de sécurité automatiques.

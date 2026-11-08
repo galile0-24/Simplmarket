@@ -10,6 +10,29 @@ resource "azurerm_container_registry" "images" {
   tags          = var.tags
 }
 
+# Jeton de la construction des images : écriture sur les images de l'application, rien d'autre.
+resource "azurerm_container_registry_scope_map" "construction" {
+  name                    = "construction"
+  container_registry_name = azurerm_container_registry.images.name
+  resource_group_name     = var.groupe
+  actions = flatten([for nom in var.images : [
+    "repositories/simplmarket-${nom}/content/read",
+    "repositories/simplmarket-${nom}/content/write",
+  ]])
+}
+
+resource "azurerm_container_registry_token" "construction" {
+  name                    = "construction"
+  container_registry_name = azurerm_container_registry.images.name
+  resource_group_name     = var.groupe
+  scope_map_id            = azurerm_container_registry_scope_map.construction.id
+}
+
+resource "azurerm_container_registry_token_password" "construction" {
+  container_registry_token_id = azurerm_container_registry_token.construction.id
+  password1 {}
+}
+
 resource "random_password" "postgres" {
   length  = 32
   special = false
@@ -25,7 +48,8 @@ resource "azurerm_postgresql_flexible_server" "principal" {
   resource_group_name = var.groupe
   location            = var.region_donnees
   version             = "16"
-  sku_name            = var.taille
+  # La plus petite taille : 1 vCPU partagé, 2 Go, 50 connexions.
+  sku_name = "B_Standard_B1ms"
 
   # Accès privé uniquement : sous-réseau délégué et zone DNS privée.
   public_network_access_enabled = false

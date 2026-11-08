@@ -1,3 +1,8 @@
+variable "subscription_id" {
+  description = "Abonnement Azure (az account show --query id -o tsv)."
+  type        = string
+}
+
 variable "nom_projet" {
   description = "Nom du projet, utilisé dans le nom des ressources."
   type        = string
@@ -5,7 +10,7 @@ variable "nom_projet" {
 }
 
 variable "suffixe" {
-  description = "Suffixe des noms qui doivent être uniques dans tout Azure (registre, coffre, base, DNS)."
+  description = "Suffixe des noms qui doivent être uniques dans tout Azure (registre, base, DNS)."
   type        = string
 
   validation {
@@ -27,63 +32,16 @@ variable "region" {
 }
 
 variable "region_donnees" {
-  description = "Région de PostgreSQL : belgiumcentral n'a pas de capacité Burstable."
+  description = "Région de PostgreSQL : belgiumcentral n'a pas de capacité pour les petites bases."
   type        = string
   default     = "francecentral"
 }
 
-variable "taille_noeud" {
-  description = "Taille des nœuds AKS : la moins chère autorisée par l'abonnement."
-  type        = string
-  default     = "Standard_D2as_v4"
-}
-
-variable "noeuds_min" {
-  description = "Nombre minimal de nœuds."
-  type        = number
-  default     = 1
-}
-
-variable "noeuds_max" {
-  description = "Nombre maximal de nœuds (le quota de l'abonnement limite à 2)."
-  type        = number
-  default     = 2
-}
-
-variable "disque_noeud_go" {
-  description = "Taille du disque système éphémère : doit tenir dans le cache de la VM (50 Go pour D2as_v4)."
-  type        = number
-  default     = 48
-}
-
-variable "pods_par_noeud" {
-  description = "Pods max par nœud : AKS réserve de la mémoire en proportion (250 par défaut)."
-  type        = number
-  default     = 60
-}
-
-variable "zones" {
-  description = "Zones de disponibilité des nœuds."
+variable "ips_api_supplementaires" {
+  description = "Adresses (CIDR) autorisées sur l'API Kubernetes en plus de celle de la personne qui lance Terraform."
   type        = list(string)
-  default     = ["1", "2", "3"]
-}
-
-variable "ips_api_autorisees" {
-  description = "Adresses autorisées à joindre l'API Kubernetes (CIDR). Fournies par azure/deploy.sh, jamais écrites dans le code."
-  type        = list(string)
+  default     = []
   sensitive   = true
-
-  # Pour AKS, une liste vide veut dire « ouvert à tout Internet ».
-  validation {
-    condition     = length(var.ips_api_autorisees) > 0
-    error_message = "Au moins une adresse est obligatoire : une liste vide ouvrirait l'API Kubernetes à tout Internet."
-  }
-}
-
-variable "taille_postgres" {
-  description = "Taille du serveur PostgreSQL."
-  type        = string
-  default     = "B_Standard_B1ms"
 }
 
 variable "budget_mensuel" {
@@ -93,7 +51,7 @@ variable "budget_mensuel" {
 }
 
 variable "email_alerte" {
-  description = "Adresse des alertes de budget. Fournie par azure/deploy.sh, jamais écrite dans le code."
+  description = "Adresse des alertes de budget."
   type        = string
   sensitive   = true
 }
@@ -102,11 +60,4 @@ variable "gemini_api_key" {
   description = "Clé de l'API Gemini."
   type        = string
   sensitive   = true
-}
-
-variable "anthropic_api_key" {
-  description = "Clé de l'API Claude (facultative : seulement avec GENERATEUR=claude)."
-  type        = string
-  sensitive   = true
-  default     = ""
 }

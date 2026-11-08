@@ -1,10 +1,28 @@
+# terraform apply crée tout : réseau, base, registre, cluster, images, application et supervision.
+# terraform destroy supprime tout.
+
 locals {
   tags = {
     projet   = var.nom_projet
     owner    = var.owner
     gere_par = "terraform"
   }
-  dns_label = "${var.nom_projet}-${var.suffixe}"
+  images        = toset(["backend", "frontend"])
+  etiquette_dns = "${var.nom_projet}-${var.suffixe}"
+  domaine       = "${local.etiquette_dns}.${var.region}.cloudapp.azure.com"
+  cluster       = module.compute.kube_config
+}
+
+# Moindre privilège : l'API Kubernetes n'accepte que l'adresse de la personne (ou du runner) qui lance Terraform.
+data "http" "mon_ip" {
+  url = "https://api.ipify.org"
+
+  lifecycle {
+    postcondition {
+      condition     = self.status_code == 200
+      error_message = "Adresse IP publique introuvable : elle sert à autoriser l'accès à l'API Kubernetes."
+    }
+  }
 }
 
 resource "azurerm_resource_group" "principal" {
@@ -57,7 +75,7 @@ module "storage" {
   groupe         = azurerm_resource_group.principal.name
   region         = var.region
   region_donnees = var.region_donnees
-  taille         = var.taille_postgres
+  images         = local.images
   subnet_db_id   = module.network.subnet_db_id
   zone_dns_id    = module.network.zone_dns_id
   tags           = local.tags
@@ -69,32 +87,24 @@ module "storage" {
 module "compute" {
   source = "./modules/compute"
 
-  nom_projet         = var.nom_projet
-  groupe             = azurerm_resource_group.principal.name
-  region             = var.region
-  taille_noeud       = var.taille_noeud
-  noeuds_min         = var.noeuds_min
-  noeuds_max         = var.noeuds_max
-  disque_noeud_go    = var.disque_noeud_go
-  pods_par_noeud     = var.pods_par_noeud
-  zones              = var.zones
-  ips_api_autorisees = var.ips_api_autorisees
-  subnet_aks_id      = module.network.subnet_aks_id
-  acr_id             = module.storage.acr_id
-  tags               = local.tags
+  nom_projet    = var.nom_projet
+  groupe        = azurerm_resource_group.principal.name
+  region        = var.region
+  ips_api       = concat(["${chomp(data.http.mon_ip.response_body)}/32"], var.ips_api_supplementaires)
+  subnet_aks_id = module.network.subnet_aks_id
+  acr_id        = module.storage.acr_id
+  tags          = local.tags
 }
 
-module "secrets" {
-  source = "./modules/secrets"
+module "app" {
+  source = "./modules/app"
 
-  nom_projet            = var.nom_projet
-  suffixe               = var.suffixe
-  groupe                = azurerm_resource_group.principal.name
-  region                = var.region
-  identite_key_vault_id = module.compute.identite_key_vault_object_id
-  database_url          = module.storage.database_url
-  keda_pg_connection    = module.storage.keda_pg_connection
-  gemini_api_key        = var.gemini_api_key
-  anthropic_api_key     = var.anthropic_api_key
-  tags                  = local.tags
+  images             = local.images
+  acr_serveur        = module.storage.acr_serveur
+  acr_push           = module.storage.acr_push
+  domaine            = local.domaine
+  etiquette_dns      = local.etiquette_dns
+  database_url       = module.storage.database_url
+  keda_pg_connection = module.storage.keda_pg_connection
+  gemini_api_key     = var.gemini_api_key
 }

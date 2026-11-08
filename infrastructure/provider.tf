@@ -6,19 +6,32 @@ terraform {
       source  = "hashicorp/azurerm"
       version = "~> 4.0"
     }
+    kubernetes = {
+      source  = "hashicorp/kubernetes"
+      version = "~> 3.0"
+    }
+    helm = {
+      source  = "hashicorp/helm"
+      version = "~> 3.0"
+    }
     random = {
       source  = "hashicorp/random"
       version = "~> 3.6"
     }
-    time = {
-      source  = "hashicorp/time"
-      version = "~> 0.12"
+    http = {
+      source  = "hashicorp/http"
+      version = "~> 3.4"
+    }
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.7"
     }
   }
 }
 
-# L'abonnement vient de la variable d'environnement ARM_SUBSCRIPTION_ID : aucun identifiant dans le code.
 provider "azurerm" {
+  subscription_id = var.subscription_id
+  # Uniquement les services utilisés : l'abonnement étudiant refuse d'en enregistrer certains autres.
   resource_provider_registrations = "none"
   resource_providers_to_register = [
     "Microsoft.Compute",
@@ -26,17 +39,26 @@ provider "azurerm" {
     "Microsoft.ContainerRegistry",
     "Microsoft.ContainerService",
     "Microsoft.DBforPostgreSQL",
-    "Microsoft.KeyVault",
     "Microsoft.ManagedIdentity",
     "Microsoft.Network",
     "Microsoft.Storage",
   ]
+  features {}
+}
 
-  features {
-    key_vault {
-      # Sinon le nom du coffre reste réservé 7 jours et le déploiement suivant échoue.
-      purge_soft_delete_on_destroy    = true
-      recover_soft_deleted_key_vaults = true
-    }
+# Kubernetes et Helm se connectent au cluster créé dans la même exécution.
+provider "kubernetes" {
+  host                   = local.cluster.host
+  client_certificate     = base64decode(local.cluster.client_certificate)
+  client_key             = base64decode(local.cluster.client_key)
+  cluster_ca_certificate = base64decode(local.cluster.cluster_ca_certificate)
+}
+
+provider "helm" {
+  kubernetes = {
+    host                   = local.cluster.host
+    client_certificate     = base64decode(local.cluster.client_certificate)
+    client_key             = base64decode(local.cluster.client_key)
+    cluster_ca_certificate = base64decode(local.cluster.cluster_ca_certificate)
   }
 }

@@ -10,32 +10,16 @@ variable "region" {
   type = string
 }
 
-variable "taille_noeud" {
-  type = string
-}
+variable "ips_api" {
+  description = "Adresses autorisées à joindre l'API Kubernetes (CIDR)."
+  type        = list(string)
+  sensitive   = true
 
-variable "noeuds_min" {
-  type = number
-}
-
-variable "noeuds_max" {
-  type = number
-}
-
-variable "disque_noeud_go" {
-  type = number
-}
-
-variable "pods_par_noeud" {
-  type = number
-}
-
-variable "zones" {
-  type = list(string)
-}
-
-variable "ips_api_autorisees" {
-  type = list(string)
+  # Pour AKS, une liste vide veut dire « ouvert à tout Internet ».
+  validation {
+    condition     = length(var.ips_api) > 0
+    error_message = "Au moins une adresse est obligatoire : une liste vide ouvrirait l'API Kubernetes à tout Internet."
+  }
 }
 
 variable "subnet_aks_id" {

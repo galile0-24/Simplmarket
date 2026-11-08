@@ -18,8 +18,9 @@ variable "region_donnees" {
   type = string
 }
 
-variable "taille" {
-  type = string
+variable "images" {
+  description = "Images de l'application que la construction a le droit d'écrire."
+  type        = set(string)
 }
 
 variable "subnet_db_id" {
