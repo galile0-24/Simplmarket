@@ -309,13 +309,14 @@ réduits au nécessaire :
 | Role Based Access Control Administrator, limité au rôle AcrPull | Terraform donne au cluster le droit de tirer les images ; cette identité ne peut donner ni retirer aucun autre rôle |
 | Storage Blob Data Contributor sur le compte du state | Lire et écrire le state |
 
-Mise en place, une fois :
+Mise en place, une fois. GitHub présente un sujet qui contient les numéros du compte et du dépôt
+(ils ne changent pas, même après un renommage) : le message d'erreur d'Azure le donne en entier s'il diffère.
 
 ```bash
 ABO=$(az account show --query id -o tsv)
 az identity create -g rg-simplmarket-tfstate -n id-github-simplmarket -l francecentral
 SP=$(az identity show -g rg-simplmarket-tfstate -n id-github-simplmarket --query principalId -o tsv)
-az identity federated-credential create -g rg-simplmarket-tfstate --identity-name id-github-simplmarket -n main --issuer https://token.actions.githubusercontent.com --subject repo:galile0-24/Simplmarket:ref:refs/heads/main --audiences api://AzureADTokenExchange
+az identity federated-credential create -g rg-simplmarket-tfstate --identity-name id-github-simplmarket -n main --issuer https://token.actions.githubusercontent.com --subject "repo:galile0-24@182034199/Simplmarket@1437237014:ref:refs/heads/main" --audiences api://AzureADTokenExchange
 az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role Contributor --scope "/subscriptions/$ABO"
 az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role "Role Based Access Control Administrator" --scope "/subscriptions/$ABO" --condition-version 2.0 --condition "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {7f951dda-4ed3-4680-a7ca-43fe172d538d})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {7f951dda-4ed3-4680-a7ca-43fe172d538d}))"
 az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role "Storage Blob Data Contributor" --scope "$(az storage account show -n sttfsimplmarketwolxoj --query id -o tsv)"
