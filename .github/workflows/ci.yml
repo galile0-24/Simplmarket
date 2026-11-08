@@ -99,6 +99,13 @@ jobs:
       - name: Autoriser le runner sur l'API Kubernetes
         if: steps.environnement.outputs.allume == '1'
         run: terraform -chdir=infrastructure apply -input=false -auto-approve -target=module.compute
+      # Azure met quelques minutes à appliquer une nouvelle adresse autorisée : on réessaie tant que l'API ne répond pas.
       - name: Apply
         if: steps.environnement.outputs.allume == '1'
-        run: terraform -chdir=infrastructure apply -input=false -auto-approve
+        run: |
+          for essai in 1 2 3 4 5; do
+            terraform -chdir=infrastructure apply -input=false -auto-approve && exit 0
+            echo "Essai $essai échoué, nouvel essai dans 60 s"
+            sleep 60
+          done
+          exit 1
