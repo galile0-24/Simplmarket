@@ -1,7 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: simplmarket
-  labels:
-    # Pod Security Admission : niveau le plus strict, un pod root ou privilégié est refusé.
-    pod-security.kubernetes.io/enforce: restricted

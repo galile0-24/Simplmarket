@@ -1,11 +1,9 @@
-# Redis porte la file ARQ. L'API n'y met une tâche qu'une fois, à sa création : si la file était perdue,
-# les tâches en attente ne seraient jamais traitées. D'où la persistance AOF (écrite chaque seconde)
-# sur un disque ZRS, plutôt qu'Azure Cache for Redis (~15 €/mois de plus).
+# Redis porte la file ARQ : l'API n'y met une tâche qu'une fois. Persistance AOF (écrite chaque seconde)
+# sur un disque ZRS, qui suit Redis dans n'importe quelle zone, plutôt qu'Azure Cache for Redis (~15 $/mois).
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: redis
-  namespace: simplmarket
 spec:
   serviceName: redis
   replicas: 1
@@ -15,19 +13,13 @@ spec:
     metadata:
       labels: { app: redis, tier: data }
     spec:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 999
-        runAsGroup: 999
-        fsGroup: 999
-        seccompProfile: { type: RuntimeDefault }
+      {{- include "simplmarket.pod" 999 | nindent 6 }}
       containers:
         - name: redis
           image: redis:7.4-alpine
           args: ["--appendonly", "yes", "--appendfsync", "everysec", "--dir", "/data"]
           ports:
-            - name: redis
-              containerPort: 6379
+            - { name: redis, containerPort: 6379 }
           volumeMounts:
             - { name: data, mountPath: /data }
           readinessProbe:
@@ -37,9 +29,7 @@ spec:
             exec: { command: ["redis-cli", "ping"] }
             initialDelaySeconds: 10
             periodSeconds: 10
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: { drop: ["ALL"] }
+          {{- include "simplmarket.conteneur" . | nindent 10 }}
           resources:
             requests: { cpu: 25m, memory: 48Mi }
             limits: { cpu: 250m, memory: 256Mi }
@@ -48,7 +38,7 @@ spec:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
-        storageClassName: simplmarket-ssd-zrs
+        storageClassName: ssd-zrs
         resources:
           requests: { storage: 4Gi }
 ---
@@ -56,10 +46,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: redis
-  namespace: simplmarket
 spec:
   selector: { app: redis }
   ports:
-    - name: redis
-      port: 6379
-      targetPort: redis
+    - { name: redis, port: 6379, targetPort: redis }

@@ -1,12 +1,9 @@
-# Point d'entrée unique (cours 4 : load balancer L4 + routage L7 + sondes de santé).
-# Internet -> Azure Load Balancer -> Traefik (45-traefik.yaml) -> Service frontend -> nginx -> /api vers l'api.
-# Seul le nom DNS est servi, en HTTPS : une requête sur l'IP brute reçoit une erreur 404.
-# __FQDN__ est remplacé par azure/deploy.sh.
+# Internet -> Azure Load Balancer -> Traefik -> frontend -> /api vers l'api.
+# Seul le nom de domaine est servi, en HTTPS : une requête sur l'IP brute reçoit une erreur 404.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: simplmarket
-  namespace: simplmarket
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
@@ -14,7 +11,7 @@ metadata:
 spec:
   ingressClassName: traefik
   rules:
-    - host: __FQDN__
+    - host: {{ .Values.domaine }}
       http:
         paths:
           - path: /
@@ -22,5 +19,4 @@ spec:
             backend:
               service:
                 name: frontend
-                port:
-                  number: 80
+                port: { number: 80 }

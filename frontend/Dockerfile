@@ -11,6 +11,6 @@ FROM nginxinc/nginx-unprivileged:1.27-alpine
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY securite.conf /etc/nginx/securite.conf
 COPY --from=construction /app/dist /usr/share/nginx/html
-# Sans mot de passe par défaut (docker compose en local) ; Kubernetes l'active.
-ENV API_URL=http://api:8000 AUTH_BASIC=off AUTH_FILE=/dev/null
+# Le Service Kubernetes et le service docker compose portent tous deux le nom « api ».
+ENV API_URL=http://api:8000
 EXPOSE 8080

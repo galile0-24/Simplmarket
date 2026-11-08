@@ -1,4 +1,4 @@
-# ${API_URL}, ${AUTH_BASIC} et ${AUTH_FILE} sont remplacés au démarrage du conteneur.
+# ${API_URL} est remplacé au démarrage du conteneur.
 server {
     listen 8080;
     root /usr/share/nginx/html;
@@ -8,15 +8,10 @@ server {
     gzip_types text/css application/javascript application/json image/svg+xml;
     gzip_min_length 1024;
 
-    # Mot de passe sur tout le site, API comprise.
-    auth_basic ${AUTH_BASIC};
-    auth_basic_user_file ${AUTH_FILE};
-
     include /etc/nginx/securite.conf;
 
-    # Sonde de santé de Kubernetes : doit répondre sans mot de passe.
+    # Sonde de santé de Kubernetes.
     location = /healthz {
-        auth_basic off;
         access_log off;
         default_type text/plain;
         return 200 "ok\n";
@@ -31,8 +26,6 @@ server {
         proxy_pass ${API_URL}/;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        # Le mot de passe du site s'arrête ici : l'API n'en a pas besoin.
-        proxy_set_header Authorization "";
         # Sans pod d'API prêt (base coupée, par exemple), une erreur rapide plutôt qu'une page qui reste bloquée.
         proxy_connect_timeout 3s;
         proxy_read_timeout 120s;

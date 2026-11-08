@@ -1,11 +1,10 @@
-# Moindre privilège à l'intérieur du cluster (cours 4, appliqué par Cilium) :
-#   Internet -> Ingress -> frontend -> api -> redis ; worker -> redis. Tout le reste est refusé en entrée.
-# Le trafic sortant reste ouvert : PostgreSQL (sous-réseau privé, filtré par son NSG), API Gemini ou Claude, DNS.
+# Moindre privilège dans le cluster (appliqué par Cilium). Seuls ces flux entrent :
+#   Traefik -> frontend -> api -> redis ; worker -> redis ; Prometheus -> métriques de l'api et du worker.
+# Le trafic sortant reste ouvert : PostgreSQL (filtré par son NSG), API Gemini, DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: refus-par-defaut
-  namespace: simplmarket
 spec:
   podSelector: {}
   policyTypes: [Ingress]
@@ -13,8 +12,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: frontend-depuis-ingress
-  namespace: simplmarket
+  name: frontend-depuis-traefik
 spec:
   podSelector:
     matchLabels: { app: frontend }
@@ -29,7 +27,6 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: api-depuis-frontend
-  namespace: simplmarket
 spec:
   podSelector:
     matchLabels: { app: api }
@@ -44,7 +41,6 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: redis-depuis-backend
-  namespace: simplmarket
 spec:
   podSelector:
     matchLabels: { app: redis }
@@ -55,12 +51,10 @@ spec:
       ports:
         - { port: 6379, protocol: TCP }
 ---
-# Supervision (Prometheus dans le namespace « monitoring ») : lecture des métriques uniquement.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: metriques-depuis-monitoring
-  namespace: simplmarket
 spec:
   podSelector:
     matchLabels: { tier: back }
