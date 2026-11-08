@@ -298,8 +298,10 @@ Le job `deploy` de la CI lance `terraform apply` à chaque fusion dans `main`, u
 seulement si l'environnement est allumé : après un `terraform destroy`, une fusion ne recrée rien et ne coûte rien.
 Il reste désactivé tant que la variable du dépôt `DEPLOIEMENT_CONTINU` ne vaut pas `true`.
 
-GitHub se connecte à Azure par OIDC, sans mot de passe stocké, avec une identité qui n'accepte que la branche `main`
-de ce dépôt. Ses droits sont réduits au nécessaire :
+GitHub se connecte à Azure par OIDC, sans mot de passe stocké, avec une identité managée qui n'accepte que la
+branche `main` de ce dépôt. Une identité managée plutôt qu'une application Entra ID : l'annuaire de l'école interdit
+aux étudiants d'en créer. Elle vit dans le groupe du state, que `terraform destroy` ne touche pas. Ses droits sont
+réduits au nécessaire :
 
 | Droit | Pourquoi |
 |---|---|
@@ -311,16 +313,16 @@ Mise en place, une fois :
 
 ```bash
 ABO=$(az account show --query id -o tsv)
-APP=$(az ad app create --display-name simplmarket-deploiement --query appId -o tsv)
-SP=$(az ad sp create --id "$APP" --query id -o tsv)
-az ad app federated-credential create --id "$APP" --parameters '{"name":"main","issuer":"https://token.actions.githubusercontent.com","subject":"repo:galile0-24/Simplmarket:ref:refs/heads/main","audiences":["api://AzureADTokenExchange"]}'
+az identity create -g rg-simplmarket-tfstate -n id-github-simplmarket -l francecentral
+SP=$(az identity show -g rg-simplmarket-tfstate -n id-github-simplmarket --query principalId -o tsv)
+az identity federated-credential create -g rg-simplmarket-tfstate --identity-name id-github-simplmarket -n main --issuer https://token.actions.githubusercontent.com --subject repo:galile0-24/Simplmarket:ref:refs/heads/main --audiences api://AzureADTokenExchange
 az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role Contributor --scope "/subscriptions/$ABO"
 az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role "Role Based Access Control Administrator" --scope "/subscriptions/$ABO" --condition-version 2.0 --condition "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {7f951dda-4ed3-4680-a7ca-43fe172d538d})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {7f951dda-4ed3-4680-a7ca-43fe172d538d}))"
 az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role "Storage Blob Data Contributor" --scope "$(az storage account show -n sttfsimplmarketwolxoj --query id -o tsv)"
 ```
 
 Puis, dans GitHub (Settings > Secrets and variables > Actions) :
-- **secrets :** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `EMAIL_ALERTE`, `GEMINI_API_KEY`, et `IPS_API`, l'adresse de l'équipe, par exemple `["203.0.113.10/32"]` ;
+- **secrets :** `AZURE_CLIENT_ID` (le `clientId` de l'identité managée), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `EMAIL_ALERTE`, `GEMINI_API_KEY`, et `IPS_API`, l'adresse de l'équipe, par exemple `["203.0.113.10/32"]` ;
 - **variables :** `SUFFIXE`, `OWNER` et `DEPLOIEMENT_CONTINU`.
 
 ## Coûts (prix officiels Azure, paiement à l'usage)
