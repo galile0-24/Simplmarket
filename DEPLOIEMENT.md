@@ -283,6 +283,15 @@ Le tableau de bord « Simplmarket » montre :
 Prometheus ne collecte que les pods annotés `prometheus.io/scrape` (api, workers, Traefik) et le CPU des
 conteneurs. Il garde 2 jours d'historique, sans disque : l'historique repart de zéro si son pod change de nœud.
 
+## Les agents IA (Gemini)
+
+Les agents appellent `gemini-3.5-flash-lite` avec une clé sur l'**offre gratuite** de Google : aucune facturation.
+
+- **Ce qui marche en gratuit :** rédaction, choix de l'agent, relecture et lecture d'une URL donnée dans la demande (audit SEO).
+- **Ce qui ne marche pas :** la recherche Google, refusée en gratuit pour Gemini 3 (erreur 429). D'où `RECHERCHE_WEB: "false"` dans `k8s/values.yaml`. Les livrables concernés commencent alors par un avertissement ajouté par le code.
+- **Changer la clé :** modifier `gemini_api_key` dans `terraform.tfvars`, puis lancer `terraform apply`. L'empreinte du Secret change, et les pods redémarrent seuls pour relire la clé.
+- **Limites de débit :** 20 tâches font environ 60 appels, au-delà des limites gratuites. Une erreur 429 ou 503 est retentée jusqu'à 5 fois. `demo/pannes.sh` passe tout seul en simulé.
+
 ## Déploiement continu
 
 Le job `deploy` de la CI lance `terraform apply` à chaque fusion dans `main`, une fois les autres jobs verts.
