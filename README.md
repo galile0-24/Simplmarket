@@ -61,18 +61,19 @@ Tests : `cd backend && .venv/Scripts/pytest` (aucun accès réseau).
 
 ## Déploiement sur Azure
 
-Tout est décrit par du code : **[DEPLOIEMENT.md](DEPLOIEMENT.md)** explique l'architecture, les commandes,
-la sécurité, les coûts et le lien avec chaque cours.
+Tout est décrit par du code et se déploie avec une seule commande : **[DEPLOIEMENT.md](DEPLOIEMENT.md)** explique
+l'architecture, la mise en place, la sécurité, les coûts et le lien avec chaque cours.
 
 ```bash
-bash azure/deploy.sh     # Terraform, images, manifestes
-bash azure/destroy.sh    # supprime tout en fin de séance
+cd infrastructure
+terraform apply      # réseau, base, registre, cluster, images, application, supervision
+terraform destroy    # supprime tout en fin de séance
 ```
 
 ## Répartition du travail cloud
 
-La répartition ci-dessous est le plan de départ du projet. Le déploiement (partie de Mehdi), KEDA, le HPA et le
-pipeline de validation sont faits. Restent à Mokhmad : Prometheus + Grafana et le déploiement continu.
+La répartition ci-dessous est le plan de départ du projet. Tout est fait et déployé par Terraform, y compris
+Prometheus + Grafana et le déploiement continu (GitHub Actions). Reste la démo, avec `demo/pannes.sh`.
 
 ### Mehdi : déploiement sur AKS
 
@@ -119,7 +120,7 @@ tourne sur AKS, Mokhmad y installe KEDA, Prometheus et Grafana.
 |---|---|---|---|
 | backend (API) | `backend/` | par défaut (`uvicorn app.api:app --host 0.0.0.0 --port 8000`) | 8000 |
 | backend (worker) | même image | `arq app.worker.WorkerSettings` | 9100 (métriques) |
-| frontend | `frontend/` | par défaut (nginx) | 80 |
+| frontend | `frontend/` | par défaut (nginx, sans root) | 8080 |
 
 L'API et le worker partagent la même image : un seul build, deux Deployments.
 
@@ -130,10 +131,10 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 | `DATABASE_URL` | api, worker | **obligatoire** | **Secret** : connexion PostgreSQL (pilote `asyncpg` obligatoire) |
 | `REDIS_URL` | api, worker | `redis://localhost:6379/0` | File d'attente |
 | `GENERATEUR` | worker | `simule` | `simule` (gratuit), `gemini` ou `claude` |
-| `GEMINI_API_KEY` | worker | vide | **Secret** : gardé dans `azure/.state`, mis dans Key Vault par `deploy.sh` |
+| `GEMINI_API_KEY` | worker | vide | **Secret** : `infrastructure/terraform.tfvars`, mis dans un Secret Kubernetes par Terraform |
 | `MODELE_GEMINI` | worker | `gemini-3.5-flash-lite` | Modèle Gemini utilisé |
 | `RECHERCHE_WEB` | worker | `true` | `false` sur l'offre gratuite de Gemini : pas de recherche Google, mais lecture des URL données |
-| `ANTHROPIC_API_KEY` | worker | vide | **Secret** : à mettre dans Key Vault ou un Secret Kubernetes |
+| `ANTHROPIC_API_KEY` | worker | vide | **Secret** : seulement en local, le déploiement Azure utilise Gemini |
 | `MODELE` | worker | `claude-opus-5-5` | `claude-haiku-5-5` est bien moins cher pour les tests de charge |
 | `EFFORT` | worker | `medium` | `low`, `medium` ou `high` |
 | `DUREE_ETAPE_SIMULEE` | worker | `3` | Secondes pour l'étape de l'agent en mode simulé (superviseur : 1/3, relecture : 1/2) |
@@ -165,6 +166,8 @@ Ces routes restent internes au cluster : nginx renvoie 404 sur `/api/health`, `/
 | `:9100/metrics` | worker | Prometheus : `etapes_executees_total{etape}`, `jobs_finis_total{statut,agent}`, `jobs_repris_total`, `duree_etape_secondes` |
 | `GET /healthz` | frontend | Sonde nginx |
 
+L'API expose aussi `jobs_en_file` : les tâches en attente ou en cours, la mesure que suit KEDA.
+
 ### Garanties de l'appli
 
 - **Aucun état local** : tout est dans PostgreSQL et Redis. On peut lancer autant de copies de l'API
@@ -189,7 +192,7 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 
 ## Scénario de démo
 
-Sur le cluster, `bash azure/test-pannes.sh` déroule tous ces scénarios et d'autres, sans consommer de quota Gemini.
+Sur le cluster, `bash demo/pannes.sh` déroule tous ces scénarios et d'autres, sans consommer de quota Gemini.
 À la main, passer d'abord en simulé : `kubectl -n simplmarket set env deploy/worker GENERATEUR=simule`.
 
 1. Onglet **Supervision**, cliquer sur **Test de charge · 20 tâches** (réparties sur les 6 agents) :
@@ -213,7 +216,7 @@ Sur le cluster, `bash azure/test-pannes.sh` déroule tous ces scénarios et d'au
 - `frontend/src/` : `App.tsx` (en-tête, onglets, conversations), `Conversation.tsx` (chat), `ProfilMarque.tsx`, `Supervision.tsx`
 - `backend/tests/` : tests automatiques, sans réseau
 - `docker-compose.yml` : les 5 services (db, redis, api, worker ×2, frontend)
-- `infrastructure/` : l'infrastructure Azure en Terraform (modules `network`, `storage`, `compute`, `secrets`)
-- `k8s/` : les manifestes Kubernetes
-- `azure/` : scripts de déploiement, d'arrêt et de démonstration des pannes
-- `.github/workflows/ci.yml` : validation automatique de chaque changement
+- `infrastructure/` : tout le déploiement en Terraform (modules `network`, `storage`, `compute`, `app`)
+- `k8s/` : le chart Helm de l'application, installé par Terraform
+- `demo/pannes.sh` : démonstration des pannes et de l'élasticité
+- `.github/workflows/ci.yml` : validation de chaque changement, puis déploiement continu
