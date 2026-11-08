@@ -1,0 +1,47 @@
+# Workers ARQ : même image que l'api, seule la commande change. Pas de « replicas » : KEDA le fixe.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  revisionHistoryLimit: 5
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: worker }
+  template:
+    metadata:
+      labels: { app: worker, tier: back }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+        {{- include "simplmarket.empreintes" . | nindent 8 }}
+    spec:
+      # SIGTERM (mise à jour, réduction d'échelle) : ARQ remet la tâche en file, un autre worker la reprend
+      # après la dernière étape enregistrée en base.
+      terminationGracePeriodSeconds: 30
+      {{- include "simplmarket.repartition" "worker" | nindent 6 }}
+      {{- include "simplmarket.pod" 1000 | nindent 6 }}
+      containers:
+        - name: worker
+          image: {{ .Values.registre }}/simplmarket-backend:{{ .Values.versions.backend }}
+          command: ["arq", "app.worker.WorkerSettings"]
+          ports:
+            - { name: metrics, containerPort: 9100 }
+          envFrom:
+            - configMapRef: { name: simplmarket-config }
+            - secretRef: { name: simplmarket-secrets }
+          # Le serveur de métriques démarre avec le worker : s'il ne répond plus, le worker est bloqué.
+          livenessProbe:
+            tcpSocket: { port: metrics }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
+          {{- include "simplmarket.conteneur" . | nindent 10 }}
+          resources:
+            requests: { cpu: 50m, memory: 160Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }

@@ -1,6 +1,26 @@
+# Secrets et configuration locale
 .env
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Terraform : le state contient des données sensibles (cours 5), il vit dans un Blob privé
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfplan
+
+# Journaux locaux
+*.log
+
+# Python
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
+
+# Frontend
 node_modules/
 dist/

@@ -17,7 +17,8 @@ superviseur ──> un des 6 agents ──> relecture
 ```
 
 - Le **superviseur** choisit l'agent adapté (on peut aussi l'imposer).
-- L'**agent** produit le livrable ; les agents SEO et Veille font de vraies recherches sur le web.
+- L'**agent** produit le livrable ; l'agent SEO lit l'URL donnée, et les agents SEO et Veille cherchent aussi sur
+  le web quand `RECHERCHE_WEB` est activé (impossible sur l'offre gratuite de Gemini).
 - La **relecture** vérifie et améliore le livrable avant de le rendre.
 - Le **profil de marque** (nom, cible, ton, concurrents) sert de contexte à tous les agents.
 - On peut poursuivre une conversation (« ajoute une version Instagram ») et **approuver** un livrable.
@@ -25,11 +26,11 @@ superviseur ──> un des 6 agents ──> relecture
 ```
 navigateur ──> frontend (nginx) ──/api──> api (FastAPI) ──> PostgreSQL (tâches, étapes, marque)
                                               │
-                                              └──> Redis (file ARQ) ──> worker ×N (LangGraph) ──> API Claude
+                                              └──> Redis (file ARQ) ──> worker ×N (LangGraph) ──> API Gemini ou Claude
 ```
 
 Par défaut la génération est **simulée** (gratuite, livrables types), pratique pour développer et pour
-les tests de charge. Avec `GENERATEUR=claude`, chaque agent appelle réellement Claude.
+les tests de charge. Avec `GENERATEUR=gemini` ou `GENERATEUR=claude`, chaque agent appelle réellement le modèle.
 
 ## Lancer en local
 
@@ -50,16 +51,30 @@ PostgreSQL et Redis doivent tourner en local (par exemple `docker compose up -d 
 
 ```bash
 cd backend
-python -m venv .venv && .venv/Scripts/pip install -r requirements.txt
+python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt
+echo "DATABASE_URL=postgresql+asyncpg://agence:agence@localhost:5432/agence" > .env    # base locale de docker compose
 .venv/Scripts/uvicorn app.api:app --reload --port 8000     # terminal 1
 .venv/Scripts/arq app.worker.WorkerSettings                # terminal 2
 cd ../frontend && npm install && npm run dev               # terminal 3 : http://localhost:5173
 ```
 
+Tests : `cd backend && .venv/Scripts/pytest` (aucun accès réseau).
+
+## Déploiement sur Azure
+
+Tout est décrit par du code et se déploie avec une seule commande : **[DEPLOIEMENT.md](DEPLOIEMENT.md)** explique
+l'architecture, la mise en place, la sécurité, les coûts et le lien avec chaque cours.
+
+```bash
+cd infrastructure
+terraform apply      # réseau, base, registre, cluster, images, application, supervision
+terraform destroy    # supprime tout en fin de séance
+```
+
 ## Répartition du travail cloud
 
-L'application est terminée côté code : il reste à la déployer et à l'exploiter sur Azure.
-Les informations nécessaires (images, variables, sondes, métriques) sont dans les sections suivantes.
+La répartition ci-dessous est le plan de départ du projet. Tout est fait et déployé par Terraform, y compris
+Prometheus + Grafana et le déploiement continu (GitHub Actions). Reste la démo, avec `demo/pannes.sh`.
 
 ### Mehdi : déploiement sur AKS
 
@@ -106,7 +121,7 @@ tourne sur AKS, Mokhmad y installe KEDA, Prometheus et Grafana.
 |---|---|---|---|
 | backend (API) | `backend/` | par défaut (`uvicorn app.api:app --host 0.0.0.0 --port 8000`) | 8000 |
 | backend (worker) | même image | `arq app.worker.WorkerSettings` | 9100 (métriques) |
-| frontend | `frontend/` | par défaut (nginx) | 80 |
+| frontend | `frontend/` | par défaut (nginx, sans root) | 8080 |
 
 L'API et le worker partagent la même image : un seul build, deux Deployments.
 
@@ -114,10 +129,13 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 
 | Variable | Utilisée par | Défaut | Rôle |
 |---|---|---|---|
-| `DATABASE_URL` | api, worker | `postgresql+asyncpg://agence:agence@localhost:5432/agence` | Connexion PostgreSQL (pilote `asyncpg` obligatoire) |
+| `DATABASE_URL` | api, worker | **obligatoire** | **Secret** : connexion PostgreSQL (pilote `asyncpg` obligatoire) |
 | `REDIS_URL` | api, worker | `redis://localhost:6379/0` | File d'attente |
-| `GENERATEUR` | worker | `simule` | `simule` (gratuit) ou `claude` |
-| `ANTHROPIC_API_KEY` | worker | vide | **Secret** : à mettre dans Key Vault ou un Secret Kubernetes |
+| `GENERATEUR` | worker | `simule` | `simule` (gratuit), `gemini` ou `claude` |
+| `GEMINI_API_KEY` | worker | vide | **Secret** : `infrastructure/terraform.tfvars`, mis dans un Secret Kubernetes par Terraform |
+| `MODELE_GEMINI` | worker | `gemini-3.5-flash-lite` | Modèle Gemini utilisé |
+| `RECHERCHE_WEB` | worker | `true` | `false` sur l'offre gratuite de Gemini : pas de recherche Google, mais lecture des URL données |
+| `ANTHROPIC_API_KEY` | worker | vide | **Secret** : seulement en local, le déploiement Azure utilise Gemini |
 | `MODELE` | worker | `claude-opus-5-5` | `claude-haiku-5-5` est bien moins cher pour les tests de charge |
 | `EFFORT` | worker | `medium` | `low`, `medium` ou `high` |
 | `DUREE_ETAPE_SIMULEE` | worker | `3` | Secondes pour l'étape de l'agent en mode simulé (superviseur : 1/3, relecture : 1/2) |
@@ -138,6 +156,9 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 
 ### Sondes et métriques
 
+Ces routes restent internes au cluster : nginx renvoie 404 sur `/api/health`, `/api/ready`, `/api/metrics` et
+`/api/docs`, et seul le namespace `monitoring` peut joindre les métriques directement.
+
 | Route | Service | Usage |
 |---|---|---|
 | `GET /health` | api | Sonde de vie (`livenessProbe`) : répond dès que le processus tourne |
@@ -145,6 +166,8 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 | `GET /metrics` | api | Prometheus : `jobs_crees_total{agent}` |
 | `:9100/metrics` | worker | Prometheus : `etapes_executees_total{etape}`, `jobs_finis_total{statut,agent}`, `jobs_repris_total`, `duree_etape_secondes` |
 | `GET /healthz` | frontend | Sonde nginx |
+
+L'API expose aussi `jobs_en_file` : les tâches en attente ou en cours, la mesure que suit KEDA.
 
 ### Garanties de l'appli
 
@@ -170,6 +193,9 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 
 ## Scénario de démo
 
+Sur le cluster, `bash demo/pannes.sh` déroule tous ces scénarios et d'autres, sans consommer de quota Gemini.
+À la main, passer d'abord en simulé : `kubectl -n simplmarket set env deploy/worker GENERATEUR=simule`.
+
 1. Onglet **Supervision**, cliquer sur **Test de charge · 20 tâches** (réparties sur les 6 agents) :
    chaque ligne montre le pod qui a fait chaque étape.
 2. Pendant le traitement : `kubectl delete pod <un-worker>` (en local : `docker stop pilote-agence-worker-1`).
@@ -185,8 +211,13 @@ et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
 - `backend/app/worker.py` : exécution du graphe, reprise, métriques du worker
 - `backend/app/graphe.py` : le graphe LangGraph (superviseur → agent → relecture)
 - `backend/app/agents.py` : les 6 agents (consignes, outils web, exemples)
-- `backend/app/generation.py` : appels à Claude (outils serveur, repli en cas de refus) ou simulation
+- `backend/app/generation.py` : appels à Gemini ou Claude (outils serveur, repli en cas de refus) ou simulation
 - `backend/app/db.py` : tables `jobs` et `marque` (l'ancienne table de la v1 est renommée `jobs_v1`)
 - `backend/app/config.py` : variables d'environnement
 - `frontend/src/` : `App.tsx` (en-tête, onglets, conversations), `Conversation.tsx` (chat), `ProfilMarque.tsx`, `Supervision.tsx`
+- `backend/tests/` : tests automatiques, sans réseau
 - `docker-compose.yml` : les 5 services (db, redis, api, worker ×2, frontend)
+- `infrastructure/` : tout le déploiement en Terraform (modules `network`, `storage`, `compute`, `app`)
+- `k8s/` : le chart Helm de l'application, installé par Terraform
+- `demo/pannes.sh` : démonstration des pannes et de l'élasticité
+- `.github/workflows/ci.yml` : validation de chaque changement, puis déploiement continu

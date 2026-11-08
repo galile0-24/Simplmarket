@@ -5,6 +5,9 @@ x-backend: &backend
     DATABASE_URL: postgresql+asyncpg://agence:agence@db:5432/agence
     REDIS_URL: redis://redis:6379/0
     GENERATEUR: ${GENERATEUR:-simule}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    MODELE_GEMINI: ${MODELE_GEMINI:-gemini-3.5-flash-lite}
+    RECHERCHE_WEB: ${RECHERCHE_WEB:-false}
     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     MODELE: ${MODELE:-claude-opus-5-5}
     JOB_TIMEOUT: ${JOB_TIMEOUT:-600}
@@ -29,7 +32,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -50,7 +53,7 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "8080:80"
+      - "8080:8080"
     depends_on:
       - api
 

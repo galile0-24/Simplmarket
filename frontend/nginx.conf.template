@@ -1,20 +1,50 @@
-# ${API_URL} est remplacé au démarrage du conteneur (http://api:8000 par défaut).
+# ${API_URL} est remplacé au démarrage du conteneur.
 server {
-    listen 80;
+    listen 8080;
     root /usr/share/nginx/html;
+    server_tokens off;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+    gzip_min_length 1024;
+
+    include /etc/nginx/securite.conf;
+
+    # Sonde de santé de Kubernetes.
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Routes internes de l'API (sondes, métriques, documentation) : jamais exposées à Internet.
+    location ~ ^/api/(metrics|docs|redoc|openapi\.json|ready|health)(/|$) {
+        return 404;
+    }
 
     location /api/ {
         proxy_pass ${API_URL}/;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Sans pod d'API prêt (base coupée, par exemple), une erreur rapide plutôt qu'une page qui reste bloquée.
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 120s;
+        include /etc/nginx/securite.conf;
     }
 
-    location = /healthz {
-        access_log off;
-        return 200 "ok\n";
+    # Fichiers produits par Vite : leur nom contient une empreinte du contenu (URL versionnée),
+    # ils peuvent donc être mis en cache un an par le navigateur ou un CDN.
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        include /etc/nginx/securite.conf;
+        try_files $uri =404;
     }
 
+    # index.html n'est jamais mis en cache : une nouvelle version est visible tout de suite.
     location / {
+        add_header Cache-Control "no-cache";
+        include /etc/nginx/securite.conf;
         try_files $uri /index.html;
     }
 }

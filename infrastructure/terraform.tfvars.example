@@ -1,0 +1,13 @@
+# Copier en terraform.tfvars (jamais commité : exclu par .gitignore), puis compléter.
+
+subscription_id = "az account show --query id -o tsv"
+# 3 à 8 lettres minuscules ou chiffres : donne https://simplmarket-<suffixe>.belgiumcentral.cloudapp.azure.com
+suffixe      = "abc123"
+owner        = "votre-nom"
+email_alerte = "vous@example.org"
+
+# Clé créée sur Google AI Studio.
+gemini_api_key = "..."
+
+# Facultatif : adresses d'un coéquipier autorisées sur l'API Kubernetes.
+# ips_api_supplementaires = ["203.0.113.10/32"]

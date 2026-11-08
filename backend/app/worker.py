@@ -15,6 +15,7 @@ from arq.connections import RedisSettings
 from prometheus_client import Counter, Histogram, start_http_server
 from sqlalchemy import select
 
+from .agents import AGENTS
 from .config import settings
 from .db import STATUTS_FINAUX, Job, creer_moteur, creer_sessions, initialiser
 from .generation import ErreurDefinitive, ErreurTemporaire
@@ -29,6 +30,13 @@ DUREE_ETAPE = Histogram(
     "duree_etape_secondes", "Durée d'une étape des agents", ["etape"],
     buckets=(1, 2, 5, 10, 20, 30, 60, 120, 300, 600),
 )
+# Séries créées à zéro dès le démarrage : sans elles, Prometheus ne compte pas la première tâche d'un pod.
+for agent in ("auto", *AGENTS):
+    for statut in STATUTS_FINAUX:
+        JOBS_FINIS.labels(statut, agent)
+for etape in ("superviseur", *AGENTS, "relecture"):
+    ETAPES_EXECUTEES.labels(etape)
+    DUREE_ETAPE.labels(etape)
 
 # Nombre d'échanges précédents de la conversation transmis aux agents.
 ECHANGES_HISTORIQUE = 3
@@ -90,7 +98,9 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
         except ErreurTemporaire as e:
             if ctx["job_try"] < settings().max_tentatives:
                 raise Retry(defer=10 * ctx["job_try"]) from e
-            _echouer(job, str(e))
+            # Le détail reste dans les journaux : il ne doit pas remonter jusqu'à l'interface.
+            log.warning("Tâche %s abandonnée : %s", job_id, e)
+            _echouer(job, "Le service du modèle reste indisponible après plusieurs essais.")
         except ErreurDefinitive as e:
             _echouer(job, str(e))
         else:

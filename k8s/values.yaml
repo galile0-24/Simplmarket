@@ -1,0 +1,19 @@
+# Remplis par Terraform : registre, version de chaque image (empreinte de son code), nom de domaine.
+registre: ""
+versions:
+  backend: ""
+  frontend: ""
+domaine: ""
+# Empreinte du Secret créé par Terraform : quand une clé change, les pods redémarrent pour la relire.
+empreinteSecrets: ""
+
+# Variables non sensibles de l'api et du worker. Les secrets sont dans le Secret « simplmarket-secrets ».
+config:
+  REDIS_URL: redis://redis:6379/0
+  # « gemini » : vrais agents. « simule » : réponses types, sans appel (tests de charge).
+  GENERATEUR: gemini
+  MODELE_GEMINI: gemini-3.5-flash-lite
+  # La recherche Google n'est pas disponible sur l'offre gratuite de Gemini 3 (erreur 429).
+  RECHERCHE_WEB: "false"
+  # Tâches traitées en même temps par un worker : c'est aussi la cible de KEDA par worker.
+  JOBS_PAR_WORKER: "5"

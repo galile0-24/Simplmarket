@@ -1,0 +1,13 @@
+# Pannes prévues (mise à jour d'un nœud, réduction du cluster) : AKS vide un nœud en respectant ces budgets,
+# donc un seul pod de chaque service s'arrête à la fois.
+{{- range list "api" "frontend" "worker" }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ . }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: {{ . }} }
+{{- end }}

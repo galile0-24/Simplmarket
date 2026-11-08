@@ -3,6 +3,8 @@
 Lancement : uvicorn app.api:app --host 0.0.0.0 --port 8000
 Aucune route n'attend les agents : elles répondent tout de suite, le worker fait le travail.
 """
+import asyncio
+import logging
 import socket
 import uuid
 from contextlib import asynccontextmanager
@@ -12,16 +14,32 @@ from typing import Literal
 from arq import create_pool
 from arq.connections import RedisSettings
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from prometheus_client import Counter, make_asgi_app
+from prometheus_client import Counter, Gauge, make_asgi_app
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 
 from .agents import AGENTS
 from .config import settings
-from .db import Job, Marque, creer_moteur, creer_sessions, initialiser
+from .db import STATUTS_FINAUX, Job, Marque, creer_moteur, creer_sessions, initialiser
 
+log = logging.getLogger(__name__)
 POD = socket.gethostname()
 JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
+JOBS_EN_FILE = Gauge("jobs_en_file", "Tâches en attente ou en cours (la mesure que suit KEDA)")
+# Séries créées à zéro dès le démarrage : sans elles, Prometheus ne compte pas la première tâche d'un pod.
+for agent in ("auto", *AGENTS):
+    JOBS_CREES.labels(agent)
+
+
+async def mesurer_file(sessions) -> None:
+    while True:
+        try:
+            async with sessions() as session:
+                requete = select(func.count()).select_from(Job).where(Job.statut.not_in(STATUTS_FINAUX))
+                JOBS_EN_FILE.set(await session.scalar(requete))
+        except Exception:
+            log.warning("Mesure de la file impossible", exc_info=True)
+        await asyncio.sleep(15)
 
 
 @asynccontextmanager
@@ -31,7 +49,9 @@ async def cycle_de_vie(app: FastAPI):
     app.state.moteur = moteur
     app.state.sessions = creer_sessions(moteur)
     app.state.file = await create_pool(RedisSettings.from_dsn(settings().redis_url))
+    mesure = asyncio.create_task(mesurer_file(app.state.sessions))
     yield
+    mesure.cancel()
     await app.state.file.aclose()
     await moteur.dispose()
 
@@ -233,7 +253,9 @@ async def enregistrer_marque(entree: MarqueEntree, session=Depends(session_db)):
 
 @app.get("/info")
 async def info():
-    return {"pod": POD, "generateur": settings().generateur, "modele": settings().modele}
+    reglages = settings()
+    modele = reglages.modele_gemini if reglages.generateur == "gemini" else reglages.modele
+    return {"pod": POD, "generateur": reglages.generateur, "modele": modele}
 
 
 @app.get("/health")
@@ -245,18 +267,21 @@ async def sante():
 @app.get("/ready")
 async def pret(request: Request, response: Response):
     """Sonde de disponibilité : PostgreSQL et Redis sont joignables."""
+    # Le détail d'une panne (adresses, hôtes internes) reste dans les journaux, jamais dans la réponse.
     verifications = {}
     try:
         async with request.app.state.moteur.connect() as conn:
             await conn.execute(text("SELECT 1"))
         verifications["postgres"] = "ok"
-    except Exception as e:
-        verifications["postgres"] = str(e)
+    except Exception:
+        log.warning("PostgreSQL injoignable", exc_info=True)
+        verifications["postgres"] = "injoignable"
     try:
         await request.app.state.file.ping()
         verifications["redis"] = "ok"
-    except Exception as e:
-        verifications["redis"] = str(e)
+    except Exception:
+        log.warning("Redis injoignable", exc_info=True)
+        verifications["redis"] = "injoignable"
 
     pret_ = all(v == "ok" for v in verifications.values())
     if not pret_:
