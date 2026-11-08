@@ -61,8 +61,8 @@ jobs:
       - name: Gitleaks
         run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 detect --source=/repo --no-banner --redact
 
-  # Déploiement continu : chaque changement fusionné dans main est appliqué par Terraform, si tout est vert.
-  # Désactivé tant que la variable du dépôt DEPLOIEMENT_CONTINU ne vaut pas « true » (mise en place : DEPLOIEMENT.md).
+  # Déploiement continu : chaque changement fusionné dans main est appliqué par Terraform, si tout est vert et si
+  # l'environnement est allumé. Désactivé tant que la variable DEPLOIEMENT_CONTINU ne vaut pas « true » (DEPLOIEMENT.md).
   deploy:
     needs: [terraform, backend, frontend, secrets]
     if: github.event_name == 'push' && vars.DEPLOIEMENT_CONTINU == 'true'
@@ -90,5 +90,10 @@ jobs:
           terraform_version: "1.17.1"
       - name: Init
         run: terraform -chdir=infrastructure init -input=false
+      # Après un terraform destroy, une fusion ne doit pas recréer (et facturer) tout l'environnement.
+      - name: Environnement allumé ?
+        id: environnement
+        run: echo "allume=$(terraform -chdir=infrastructure state list | grep -c '^azurerm_resource_group.principal$' || true)" >> "$GITHUB_OUTPUT"
       - name: Apply
+        if: steps.environnement.outputs.allume == '1'
         run: terraform -chdir=infrastructure apply -input=false -auto-approve

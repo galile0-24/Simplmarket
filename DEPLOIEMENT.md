@@ -183,7 +183,7 @@ Les 12 facteurs :
 | Réseau interne | NetworkPolicies : refus par défaut, seuls les flux nécessaires sont ouverts |
 | Supervision | Grafana n'est pas exposé sur Internet, mot de passe généré par Terraform |
 | Correctifs | Kubernetes (`patch`) et images des nœuds (`NodeImage`) mis à jour automatiquement |
-| Déploiement continu | Connexion à Azure par OIDC : aucun mot de passe Azure stocké dans GitHub |
+| Déploiement continu | Connexion à Azure par OIDC, sans mot de passe stocké dans GitHub, avec des droits minimaux |
 
 Limites assumées pour ce projet :
 
@@ -294,21 +294,35 @@ Les agents appellent `gemini-3.5-flash-lite` avec une clé sur l'**offre gratuit
 
 ## Déploiement continu
 
-Le job `deploy` de la CI lance `terraform apply` à chaque fusion dans `main`, une fois les autres jobs verts.
-Il reste désactivé tant que la variable du dépôt `DEPLOIEMENT_CONTINU` ne vaut pas `true`. Mise en place, une fois :
+Le job `deploy` de la CI lance `terraform apply` à chaque fusion dans `main`, une fois les autres jobs verts, et
+seulement si l'environnement est allumé : après un `terraform destroy`, une fusion ne recrée rien et ne coûte rien.
+Il reste désactivé tant que la variable du dépôt `DEPLOIEMENT_CONTINU` ne vaut pas `true`.
+
+GitHub se connecte à Azure par OIDC, sans mot de passe stocké, avec une identité managée qui n'accepte que la
+branche `main` de ce dépôt. Une identité managée plutôt qu'une application Entra ID : l'annuaire de l'école interdit
+aux étudiants d'en créer. Elle vit dans le groupe du state, que `terraform destroy` ne touche pas. Ses droits sont
+réduits au nécessaire :
+
+| Droit | Pourquoi |
+|---|---|
+| Contributor sur l'abonnement | Créer et modifier les ressources, y compris le groupe de ressources |
+| Role Based Access Control Administrator, limité au rôle AcrPull | Terraform donne au cluster le droit de tirer les images ; cette identité ne peut donner ni retirer aucun autre rôle |
+| Storage Blob Data Contributor sur le compte du state | Lire et écrire le state |
+
+Mise en place, une fois :
 
 ```bash
-az ad app create --display-name simplmarket-deploiement
-az ad sp create --id <appId>
-az ad app federated-credential create --id <appId> --parameters '{"name":"main","issuer":"https://token.actions.githubusercontent.com","subject":"repo:<compte>/<dépôt>:ref:refs/heads/main","audiences":["api://AzureADTokenExchange"]}'
-az role assignment create --assignee <appId> --role Owner --scope /subscriptions/<abonnement>
-az role assignment create --assignee <appId> --role "Storage Blob Data Contributor" --scope <id du compte du state>
+ABO=$(az account show --query id -o tsv)
+az identity create -g rg-simplmarket-tfstate -n id-github-simplmarket -l francecentral
+SP=$(az identity show -g rg-simplmarket-tfstate -n id-github-simplmarket --query principalId -o tsv)
+az identity federated-credential create -g rg-simplmarket-tfstate --identity-name id-github-simplmarket -n main --issuer https://token.actions.githubusercontent.com --subject repo:galile0-24/Simplmarket:ref:refs/heads/main --audiences api://AzureADTokenExchange
+az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role Contributor --scope "/subscriptions/$ABO"
+az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role "Role Based Access Control Administrator" --scope "/subscriptions/$ABO" --condition-version 2.0 --condition "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {7f951dda-4ed3-4680-a7ca-43fe172d538d})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {7f951dda-4ed3-4680-a7ca-43fe172d538d}))"
+az role assignment create --assignee-object-id "$SP" --assignee-principal-type ServicePrincipal --role "Storage Blob Data Contributor" --scope "$(az storage account show -n sttfsimplmarketwolxoj --query id -o tsv)"
 ```
 
-Le rôle Owner est nécessaire parce que Terraform attribue lui-même le droit de tirer les images au cluster.
-
 Puis, dans GitHub (Settings > Secrets and variables > Actions) :
-- **secrets :** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `EMAIL_ALERTE`, `GEMINI_API_KEY`, et `IPS_API`, l'adresse de l'équipe, par exemple `["203.0.113.10/32"]` ;
+- **secrets :** `AZURE_CLIENT_ID` (le `clientId` de l'identité managée), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `EMAIL_ALERTE`, `GEMINI_API_KEY`, et `IPS_API`, l'adresse de l'équipe, par exemple `["203.0.113.10/32"]` ;
 - **variables :** `SUFFIXE`, `OWNER` et `DEPLOIEMENT_CONTINU`.
 
 ## Coûts (prix officiels Azure, paiement à l'usage)
