@@ -17,7 +17,8 @@ superviseur ──> un des 6 agents ──> relecture
 ```
 
 - Le **superviseur** choisit l'agent adapté (on peut aussi l'imposer).
-- L'**agent** produit le livrable ; les agents SEO et Veille font de vraies recherches sur le web.
+- L'**agent** produit le livrable ; l'agent SEO lit l'URL donnée, et les agents SEO et Veille cherchent aussi sur
+  le web quand `RECHERCHE_WEB` est activé (impossible sur l'offre gratuite de Gemini).
 - La **relecture** vérifie et améliore le livrable avant de le rendre.
 - Le **profil de marque** (nom, cible, ton, concurrents) sert de contexte à tous les agents.
 - On peut poursuivre une conversation (« ajoute une version Instagram ») et **approuver** un livrable.
