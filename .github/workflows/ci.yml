@@ -94,6 +94,11 @@ jobs:
       - name: Environnement allumé ?
         id: environnement
         run: echo "allume=$(terraform -chdir=infrastructure state list | grep -c '^azurerm_resource_group.principal$' || true)" >> "$GITHUB_OUTPUT"
+      # L'API Kubernetes n'accepte que les adresses autorisées : celle du runner doit l'être avant que Terraform
+      # lise l'état du cluster. Ce premier apply ne touche qu'au cluster et à ce dont il dépend.
+      - name: Autoriser le runner sur l'API Kubernetes
+        if: steps.environnement.outputs.allume == '1'
+        run: terraform -chdir=infrastructure apply -input=false -auto-approve -target=module.compute
       - name: Apply
         if: steps.environnement.outputs.allume == '1'
         run: terraform -chdir=infrastructure apply -input=false -auto-approve
