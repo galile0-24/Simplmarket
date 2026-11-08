@@ -231,6 +231,7 @@ cluster en état à sa sortie, et `retablir` le fait à la main.
 | Tableau de bord | Les 8 panneaux alimentés pendant une charge |
 | `terraform destroy` | 40 ressources supprimées en 8 min ; seul reste le groupe du state |
 | `terraform apply` juste après | Tout recréé en 10 min, `terraform plan` vide, certificat et agents opérationnels |
+| Fusion dans `main` (déploiement continu) | `terraform apply` par GitHub Actions en 6 min, dont 2 min d'attente le temps qu'Azure autorise le runner |
 
 Mesures des 2 et 3 novembre, sur la même application déployée par scripts :
 - **Redis redémarré :** 97 clés avant et après, les 15 tâches en attente terminées.
@@ -253,12 +254,12 @@ Quand un 2ᵉ nœud existe déjà, il s'y déplace en environ 20 s.
 | Requêtes bloquées quand la base est coupée | `proxy_connect_timeout 3s` : erreur 504 immédiate |
 | `terraform plan` non vide juste après un déploiement | Point de service ajouté par Azure déclaré dans le code |
 | Premières tâches d'un pod invisibles dans Grafana | Séries de métriques créées à zéro au démarrage |
+| Le cache de pytest entrait dans l'empreinte du backend : image reconstruite à chaque déploiement depuis GitHub | `.pytest_cache/` exclu par le `.dockerignore` |
 | Une liste vide d'adresses ouvrait l'API Kubernetes à tout Internet | Refusée par Terraform |
 
 ### Ce qui n'a pas été testé
 
 - Une vraie panne de VM ou de zone : le scénario `noeud` la simule par un vidage.
-- Le déploiement continu : il faut d'abord un dépôt GitHub.
 - Le changement de clé Gemini sur le cluster.
 - L'affichage du site dans un navigateur.
 
@@ -297,6 +298,10 @@ Les agents appellent `gemini-3.5-flash-lite` avec une clé sur l'**offre gratuit
 Le job `deploy` de la CI lance `terraform apply` à chaque fusion dans `main`, une fois les autres jobs verts, et
 seulement si l'environnement est allumé : après un `terraform destroy`, une fusion ne recrée rien et ne coûte rien.
 Il reste désactivé tant que la variable du dépôt `DEPLOIEMENT_CONTINU` ne vaut pas `true`.
+
+Le job autorise d'abord l'adresse du runner sur l'API Kubernetes (`apply` limité au cluster), puis lance l'`apply`
+complet, en réessayant le temps qu'Azure applique cette adresse (environ 2 min). Elle reste autorisée jusqu'au
+prochain `terraform apply` lancé depuis un poste, qui ne garde que l'adresse de ce poste.
 
 GitHub se connecte à Azure par OIDC, sans mot de passe stocké, avec une identité managée qui n'accepte que la
 branche `main` de ce dépôt. Une identité managée plutôt qu'une application Entra ID : l'annuaire de l'école interdit
