@@ -222,12 +222,15 @@ cluster en état à sa sortie, et `retablir` le fait à la main.
 | Perte de l'unique nœud (vidage) | `noeud` | Coupure de 135 s, nouveau nœud créé seul dans une autre zone, certificat conservé, retour à 1 nœud 12 min après |
 | PostgreSQL arrêté | `base` | L'API sort de l'équilibrage sans redémarrer, erreur 504 immédiate, 5 réponses 200 sur 5 après la relance |
 | Traefik redémarré | – | Certificat conservé, `acme.json` toujours en 600 |
+| VM de l'unique nœud mise hors tension d'un coup, sans arrêt du système | – | Site coupé 3 min ; nouvelle VM créée seule dans une autre zone, les 6 pods replacés, sans aucune intervention |
+| Clé Gemini changée dans `terraform.tfvars` | – | Les workers redémarrent seuls avec la nouvelle clé ; une clé invalide fait échouer l'agent en 5 s avec un message propre, la bonne le remet en marche (10 s) |
 
 | Opération | Résultat mesuré |
 |---|---|
 | `terraform apply` depuis zéro | 40 ressources en 8 min, puis `terraform plan` vide |
 | Modification du code du backend, puis `terraform apply` | Seule l'image backend est reconstruite (3 min), puis redéployée |
 | Agents réels | Audit SEO en 16 s et post LinkedIn en 9 s, du premier coup |
+| Site dans un navigateur | Les 3 onglets s'affichent, sur ordinateur et sur mobile, sans erreur dans la console |
 | Tableau de bord | Les 8 panneaux alimentés pendant une charge |
 | `terraform destroy` | 40 ressources supprimées en 8 min ; seul reste le groupe du state |
 | `terraform apply` juste après | Tout recréé en 10 min, `terraform plan` vide, certificat et agents opérationnels |
@@ -240,7 +243,7 @@ Mesures des 2 et 3 novembre, sur la même application déployée par scripts :
 - **Restauration :** une copie de la base à un instant passé contenait 62 tâches, alors que la base en avait 67.
 - **Pause :** arrêt en 2 min, reprise en 7 min avec le certificat conservé.
 
-La coupure de 135 s est le prix d'un seul nœud hors pics : Traefik n'a qu'un réplica et attend le nouveau nœud.
+Les coupures de 135 s (vidage) et de 3 min (VM éteinte) sont le prix d'un seul nœud hors pics : Traefik n'a qu'un réplica et attend le nouveau nœud.
 Quand un 2ᵉ nœud existe déjà, il s'y déplace en environ 20 s.
 
 ### Ce que ces tests ont permis de corriger
@@ -259,9 +262,9 @@ Quand un 2ᵉ nœud existe déjà, il s'y déplace en environ 20 s.
 
 ### Ce qui n'a pas été testé
 
-- Une vraie panne de VM ou de zone : le scénario `noeud` la simule par un vidage.
-- Le changement de clé Gemini sur le cluster.
-- L'affichage du site dans un navigateur.
+- La panne d'une zone entière, qui demanderait Azure Chaos Studio. Avec un seul nœud, elle revient à perdre la VM, testé
+  ci-dessus. PostgreSQL, sans haute disponibilité, ne survivrait pas à la perte de sa zone : il faudrait le restaurer
+  depuis ses sauvegardes, testées elles aussi.
 
 ## Supervision
 
