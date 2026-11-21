@@ -1,6 +1,6 @@
 # Moindre privilège dans le cluster (appliqué par Cilium). Seuls ces flux entrent :
-#   Traefik -> frontend -> api -> redis ; worker -> redis ; Prometheus -> métriques de l'api et du worker.
-# Le trafic sortant reste ouvert : PostgreSQL (filtré par son NSG), API Gemini, DNS.
+#   Internet -> Traefik -> frontend -> api -> redis ; worker -> redis.
+# Le trafic sortant reste ouvert : PostgreSQL (filtré par son NSG), Key Vault, Blob, Application Insights, Gemini.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -12,14 +12,27 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: traefik-depuis-internet
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: traefik }
+  # HTTP (redirigé vers HTTPS, sonde /ping du load balancer) et HTTPS (site, validation Let's Encrypt).
+  ingress:
+    - ports:
+        - { port: 8000, protocol: TCP }
+        - { port: 8443, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: frontend-depuis-traefik
 spec:
   podSelector:
     matchLabels: { app: frontend }
   ingress:
     - from:
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: traefik }
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: traefik }
       ports:
         - { port: 8080, protocol: TCP }
 ---
@@ -50,18 +63,3 @@ spec:
             matchLabels: { tier: back }
       ports:
         - { port: 6379, protocol: TCP }
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: metriques-depuis-monitoring
-spec:
-  podSelector:
-    matchLabels: { tier: back }
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: monitoring }
-      ports:
-        - { port: 8000, protocol: TCP }
-        - { port: 9100, protocol: TCP }

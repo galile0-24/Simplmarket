@@ -19,7 +19,7 @@ spec:
       {{- include "simplmarket.pod" 101 | nindent 6 }}
       containers:
         - name: frontend
-          image: {{ .Values.registre }}/simplmarket-frontend:{{ .Values.versions.frontend }}
+          image: {{ .Values.registre }}/simplmarket-frontend:{{ .Values.version }}
           ports:
             - { name: http, containerPort: 8080 }
           livenessProbe:
