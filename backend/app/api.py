@@ -13,22 +13,31 @@ from typing import Literal
 
 from arq import create_pool
 from arq.connections import RedisSettings
+import fastapi
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from prometheus_client import Counter, Gauge, make_asgi_app
+from opentelemetry.metrics import Observation
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select, text
 
+from . import telemetrie
 from .agents import AGENTS
 from .config import settings
 from .db import STATUTS_FINAUX, Job, Marque, creer_moteur, creer_sessions, initialiser
+from .stockage import archiver
+
+# Avant la création de l'application FastAPI : ses requêtes sont alors suivies par Application Insights.
+telemetrie.configurer()
 
 log = logging.getLogger(__name__)
 POD = socket.gethostname()
-JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
-JOBS_EN_FILE = Gauge("jobs_en_file", "Tâches en attente ou en cours (la mesure que suit KEDA)")
-# Séries créées à zéro dès le démarrage : sans elles, Prometheus ne compte pas la première tâche d'un pod.
-for agent in ("auto", *AGENTS):
-    JOBS_CREES.labels(agent)
+JOBS_CREES = telemetrie.MESURES.create_counter("jobs_crees", description="Tâches confiées aux agents")
+# Dernière mesure de la file, relue par Application Insights à chaque envoi de métriques.
+FILE = {"taches": 0}
+telemetrie.MESURES.create_observable_gauge(
+    "jobs_en_file",
+    callbacks=[lambda _: [Observation(FILE["taches"])]],
+    description="Tâches en attente ou en cours (la mesure que suit KEDA)",
+)
 
 
 async def mesurer_file(sessions) -> None:
@@ -36,7 +45,7 @@ async def mesurer_file(sessions) -> None:
         try:
             async with sessions() as session:
                 requete = select(func.count()).select_from(Job).where(Job.statut.not_in(STATUTS_FINAUX))
-                JOBS_EN_FILE.set(await session.scalar(requete))
+                FILE["taches"] = await session.scalar(requete)
         except Exception:
             log.warning("Mesure de la file impossible", exc_info=True)
         await asyncio.sleep(15)
@@ -56,8 +65,9 @@ async def cycle_de_vie(app: FastAPI):
     await moteur.dispose()
 
 
-app = FastAPI(title="Pilote agence marketing", lifespan=cycle_de_vie)
-app.mount("/metrics", make_asgi_app())
+# fastapi.FastAPI, et non le FastAPI importé plus haut : configurer() l'a remplacée par la version suivie,
+# qui respecte OTEL_PYTHON_FASTAPI_EXCLUDED_URLS (les sondes de Kubernetes ne sont pas envoyées).
+app = fastapi.FastAPI(title="Pilote agence marketing", lifespan=cycle_de_vie)
 
 
 async def session_db(request: Request):
@@ -154,7 +164,7 @@ async def _creer(
     await session.commit()
     # L'identifiant ARQ est celui de la tâche : la même tâche ne peut pas être mise deux fois en file.
     await request.app.state.file.enqueue_job("traiter_job", str(job.id), _job_id=str(job.id))
-    JOBS_CREES.labels(agent).inc()
+    JOBS_CREES.add(1, {"agent": agent})
     return job
 
 
@@ -191,12 +201,19 @@ async def lire_job(job_id: uuid.UUID, session=Depends(session_db)):
 
 @app.post("/jobs/{job_id}/approuver", response_model=JobSortie)
 async def approuver_job(job_id: uuid.UUID, session=Depends(session_db)):
-    """Validation humaine du livrable."""
+    """Validation humaine du livrable : il est archivé dans Blob Storage, puis marqué approuvé."""
     job = await session.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "Tâche introuvable")
     if job.statut != "termine":
         raise HTTPException(409, "Seul un livrable terminé peut être approuvé")
+    agent = AGENTS[job.agent].nom if job.agent in AGENTS else job.agent
+    livrable = f"# {job.demande}\n\n*{agent}, {job.maj_le:%d/%m/%Y}*\n\n{job.resultat}\n"
+    try:
+        await archiver(f"{job.id}.md", livrable)
+    except Exception:
+        log.exception("Archivage du livrable %s impossible", job_id)
+        raise HTTPException(503, "Archivage du livrable impossible : réessayez dans un instant")
     job.approuve = True
     await session.commit()
     return job
@@ -254,7 +271,7 @@ async def enregistrer_marque(entree: MarqueEntree, session=Depends(session_db)):
 @app.get("/info")
 async def info():
     reglages = settings()
-    modele = reglages.modele_gemini if reglages.generateur == "gemini" else reglages.modele
+    modele = reglages.modele_gemini if reglages.generateur == "gemini" else "simulé"
     return {"pod": POD, "generateur": reglages.generateur, "modele": modele}
 
 

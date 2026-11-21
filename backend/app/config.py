@@ -13,14 +13,12 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # « simule » : aucun appel payant, chaque étape attend quelques secondes et renvoie un gabarit.
-    # « claude » / « gemini » : chaque agent appelle ce modèle (avec recherche web pour certains).
-    generateur: Literal["simule", "claude", "gemini"] = "simule"
+    # « gemini » : chaque agent appelle le modèle (avec recherche web pour certains).
+    generateur: Literal["simule", "gemini"] = "simule"
     duree_etape_simulee: float = 3.0
-    anthropic_api_key: str = ""
-    modele: str = "claude-opus-5-5"
     gemini_api_key: str = ""
     modele_gemini: str = "gemini-3.5-flash-lite"
-    # Recherche Google des agents Gemini : non disponible sur l'offre gratuite des modèles Gemini 3.
+    # Recherche Google des agents : non disponible sur l'offre gratuite des modèles Gemini 3.
     recherche_web: bool = True
     effort: Literal["low", "medium", "high"] = "medium"
 
@@ -29,7 +27,11 @@ class Settings(BaseSettings):
     job_timeout: int = 600
     max_tentatives: int = 5
     jobs_par_worker: int = 5
-    port_metriques_worker: int = 9100
+
+    # Archives des livrables approuvés (Blob Storage). Vide : pas d'archivage (développement, tests).
+    # L'accès se fait par l'identité managée du pod : aucune clé n'est configurée.
+    stockage_url: str = ""
+    conteneur_livrables: str = "livrables"
 
 
 @lru_cache
