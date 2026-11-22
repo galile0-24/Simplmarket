@@ -54,7 +54,7 @@ export interface Marque {
 
 export interface Info {
   pod: string;
-  generateur: "simule" | "claude" | "gemini";
+  generateur: "simule" | "gemini";
   modele: string;
 }
 

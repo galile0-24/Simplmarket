@@ -1,0 +1,11 @@
+# Disque répliqué dans les 3 zones : Redis et Traefik le retrouvent, quel que soit le nœud où ils redémarrent.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ssd-zrs
+provisioner: disk.csi.azure.com
+parameters:
+  skuName: StandardSSD_ZRS
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true

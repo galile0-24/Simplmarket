@@ -12,22 +12,21 @@ spec:
     matchLabels: { app: api }
   template:
     metadata:
-      labels: { app: api, tier: back }
+      labels: { app: api, tier: back, azure.workload.identity/use: "true" }
       annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "8000"
         {{- include "simplmarket.empreintes" . | nindent 8 }}
     spec:
+      {{- include "simplmarket.identite" . | nindent 6 }}
       {{- include "simplmarket.repartition" "api" | nindent 6 }}
       {{- include "simplmarket.pod" 1000 | nindent 6 }}
       containers:
         - name: api
-          image: {{ .Values.registre }}/simplmarket-backend:{{ .Values.versions.backend }}
+          image: {{ .Values.registre }}/simplmarket-backend:{{ .Values.version }}
           ports:
             - { name: http, containerPort: 8000 }
-          envFrom:
-            - configMapRef: { name: simplmarket-config }
-            - secretRef: { name: simplmarket-secrets }
+          {{- include "simplmarket.environnement" . | nindent 10 }}
+          env:
+            - { name: OTEL_SERVICE_NAME, value: api }
           # Au démarrage, l'API attend la base jusqu'à 30 s : on lui laisse 60 s avant la sonde de vie.
           startupProbe:
             httpGet: { path: /health, port: http }
@@ -45,10 +44,8 @@ spec:
           resources:
             requests: { cpu: 50m, memory: 160Mi }
             limits: { cpu: 500m, memory: 512Mi }
-          volumeMounts:
-            - { name: tmp, mountPath: /tmp }
-      volumes:
-        - { name: tmp, emptyDir: {} }
+          {{- include "simplmarket.montages" . | nindent 10 }}
+      {{- include "simplmarket.volumes" . | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service

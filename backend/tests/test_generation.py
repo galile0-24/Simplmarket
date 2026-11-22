@@ -1,4 +1,4 @@
-"""Tests sans réseau : aucun appel n'est fait à Gemini, à Claude, à PostgreSQL ou à Redis."""
+"""Tests sans réseau : aucun appel n'est fait à Gemini, à PostgreSQL ou à Redis."""
 import asyncio
 from types import SimpleNamespace
 

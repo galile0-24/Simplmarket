@@ -5,15 +5,16 @@
 # Les scénarios qui créent des tâches passent le worker en simulé : aucun appel au modèle, aucun quota consommé.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Sous Windows, kubectl et terraform installés par az aks install-cli ne sont pas toujours dans le PATH.
+# Sous Windows, kubectl installé par az aks install-cli n’est pas toujours dans le PATH.
 [ -d "$HOME/.azure-kubectl" ] && PATH="$PATH:$HOME/.azure-kubectl"
 
 NS=simplmarket
-sortie() { terraform -chdir=infrastructure output -raw "$1"; }
-az aks get-credentials -g "$(sortie groupe)" -n "$(sortie aks)" --overwrite-existing --only-show-errors >/dev/null
+GROUPE=${GROUPE:-rg-simplmarket}
+az aks get-credentials -g "$GROUPE" -n aks-simplmarket --overwrite-existing --only-show-errors >/dev/null
 kubectl version --request-timeout=20s >/dev/null 2>&1 \
-  || { echo "Cluster injoignable : si le réseau a changé, relancer terraform apply (l'API n'accepte que ton adresse)" >&2; exit 1; }
-URL=$(sortie url_site)
+  || { echo "Cluster injoignable : ajouter ton adresse à ips_admin (dépôt d'infrastructure), puis terraform apply" >&2; exit 1; }
+URL=https://$(kubectl -n "$NS" get ingress simplmarket -o jsonpath="{.spec.rules[0].host}")
+POSTGRES=$(az postgres flexible-server list -g "$GROUPE" --query "[0].name" -o tsv)
 
 # Un scénario interrompu ne doit rien laisser derrière lui : un worker resté en simulé produirait de faux livrables.
 retablir() {
@@ -22,7 +23,7 @@ retablir() {
   kubectl -n "$NS" delete pod charge-api --ignore-not-found --now >/dev/null 2>&1 || true
   for n in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do kubectl uncordon "$n" >/dev/null 2>&1 || true; done
   if [ -n "${BASE_ARRETEE:-}" ]; then
-    az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none 2>/dev/null || true
+    az postgres flexible-server start -n "$POSTGRES" -g "$GROUPE" -o none 2>/dev/null || true
   fi
 }
 [ "${1:-etat}" = etat ] || trap retablir EXIT
@@ -163,7 +164,7 @@ case "${1:-etat}" in
     # Perte de l'unique nœud, simulée par un vidage : l'autoscaler crée un nœud, les pods y partent en respectant
     # les PDB. Traefik (1 réplica) attend ce nœud : la coupure mesurée est le prix d'un seul nœud hors pics.
     titre "Vidage d'un nœud"
-    N=$(kubectl -n traefik get pod -l app.kubernetes.io/name=traefik -o jsonpath='{.items[0].spec.nodeName}')
+    N=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=traefik -o jsonpath='{.items[0].spec.nodeName}')
     kubectl cordon "$N" >/dev/null
     kubectl drain "$N" --ignore-daemonsets --delete-emptydir-data --timeout=600s >/dev/null 2>&1 &
     VIDAGE=$!
@@ -177,9 +178,9 @@ case "${1:-etat}" in
     # Base injoignable : l'api sort de l'équilibrage (erreur 504 rapide) sans être tuée, puis revient seule.
     titre "PostgreSQL arrêté puis relancé (~10 min)"
     BASE_ARRETEE=1
-    az postgres flexible-server stop -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
+    az postgres flexible-server stop -n "$POSTGRES" -g "$GROUPE" -o none
     sleep 30; kubectl -n "$NS" get pods -l app=api; disponibilite 5
-    az postgres flexible-server start -n "$(sortie postgres)" -g "$(sortie groupe)" -o none
+    az postgres flexible-server start -n "$POSTGRES" -g "$GROUPE" -o none
     BASE_ARRETEE=""
     sleep 60; kubectl -n "$NS" get pods -l app=api; disponibilite 5 ;;
 

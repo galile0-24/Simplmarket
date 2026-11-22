@@ -1,13 +1,22 @@
-# Remplis par Terraform : registre, version de chaque image (empreinte de son code), nom de domaine.
+# Remplis au déploiement par deploiement/deployer.sh, à partir des ressources créées par le dépôt
+# d'infrastructure. Aucune de ces valeurs n'est secrète.
 registre: ""
-versions:
-  backend: ""
-  frontend: ""
+# Tag des deux images : le commit déployé.
+version: ""
 domaine: ""
-# Empreinte du Secret créé par Terraform : quand une clé change, les pods redémarrent pour la relire.
-empreinteSecrets: ""
+azure:
+  tenantId: ""
+  # Identité managée de l'application (Workload Identity) : coffre et stockage, sans aucun secret.
+  clientId: ""
+  keyVault: ""
 
-# Variables non sensibles de l'api et du worker. Les secrets sont dans le Secret « simplmarket-secrets ».
+# Secrets lus dans Key Vault : nom dans le coffre -> variable d'environnement des pods.
+secrets:
+  database-url: DATABASE_URL
+  keda-pg-connection: KEDA_PG_CONNECTION
+  gemini-api-key: GEMINI_API_KEY
+
+# Variables non sensibles de l'api et du worker.
 config:
   REDIS_URL: redis://redis:6379/0
   # « gemini » : vrais agents. « simule » : réponses types, sans appel (tests de charge).
@@ -17,3 +26,54 @@ config:
   RECHERCHE_WEB: "false"
   # Tâches traitées en même temps par un worker : c'est aussi la cible de KEDA par worker.
   JOBS_PAR_WORKER: "5"
+  # Archives des livrables approuvés (Blob Storage).
+  STOCKAGE_URL: ""
+  # Télémétrie vers Application Insights. Les sondes de Kubernetes n'y sont pas envoyées.
+  APPLICATIONINSIGHTS_CONNECTION_STRING: ""
+  OTEL_PYTHON_FASTAPI_EXCLUDED_URLS: "health,ready"
+
+# Chart Traefik (dépendance).
+traefik:
+  # Le load balancer sonde /ping sur le port 80 : Kubernetes sonde au même endroit.
+  deployment:
+    healthchecksPort: 8000
+  additionalArguments: ["--ping.entrypoint=web"]
+  # Le disque du certificat ne s'attache qu'à un nœud à la fois : l'ancien pod part avant que le nouveau démarre.
+  updateStrategy:
+    type: Recreate
+    rollingUpdate: null
+  ports:
+    web:
+      http:
+        redirections:
+          entryPoint: { to: websecure, scheme: https, permanent: true }
+  # Utilisé par l'Ingress de l'application (templates/ingress.yaml).
+  certificatesResolvers:
+    letsencrypt:
+      acme: { tlsChallenge: true, storage: /data/acme.json }
+  # Certificat gardé sur disque : Let's Encrypt n'en délivre que 5 identiques par semaine.
+  persistence: { enabled: true, size: 1Gi, storageClass: ssd-zrs }
+  # Sans OnRootMismatch, chaque montage passe acme.json en 660 : Traefik exige 600 et ignore le certificat.
+  podSecurityContext: { fsGroup: 65532, fsGroupChangePolicy: OnRootMismatch }
+  # Classe que vise l'Ingress de l'application (sinon, le nom de la release la préfixe).
+  ingressClass:
+    name: traefik
+  # Seules des Ingress standard sont utilisées.
+  providers:
+    kubernetesCRD: { enabled: false }
+  service:
+    annotations:
+      # Nom DNS gratuit <etiquette>.<région>.cloudapp.azure.com : l'étiquette est ajoutée au déploiement.
+      # Sonde HTTP du load balancer (cours 4) : un nœud où Traefik ne répond plus sort du trafic.
+      service.beta.kubernetes.io/port_80_health-probe_protocol: http
+      service.beta.kubernetes.io/port_80_health-probe_request-path: /ping
+      service.beta.kubernetes.io/port_443_health-probe_protocol: http
+      service.beta.kubernetes.io/port_443_health-probe_request-path: /ping
+      service.beta.kubernetes.io/port_443_health-probe_port: "80"
+  global:
+    checkNewVersion: false
+  log:
+    level: WARN
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }

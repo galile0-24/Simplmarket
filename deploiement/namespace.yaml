@@ -1,0 +1,8 @@
+# Appliqué avant le chart : Pod Security « restricted » pour tout l'espace de noms (jamais root, appels système
+# filtrés, aucune capacité Linux).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: simplmarket
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

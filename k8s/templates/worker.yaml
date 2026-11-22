@@ -11,12 +11,11 @@ spec:
     matchLabels: { app: worker }
   template:
     metadata:
-      labels: { app: worker, tier: back }
+      labels: { app: worker, tier: back, azure.workload.identity/use: "true" }
       annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9100"
         {{- include "simplmarket.empreintes" . | nindent 8 }}
     spec:
+      {{- include "simplmarket.identite" . | nindent 6 }}
       # SIGTERM (mise à jour, réduction d'échelle) : ARQ remet la tâche en file, un autre worker la reprend
       # après la dernière étape enregistrée en base.
       terminationGracePeriodSeconds: 30
@@ -24,24 +23,15 @@ spec:
       {{- include "simplmarket.pod" 1000 | nindent 6 }}
       containers:
         - name: worker
-          image: {{ .Values.registre }}/simplmarket-backend:{{ .Values.versions.backend }}
+          image: {{ .Values.registre }}/simplmarket-backend:{{ .Values.version }}
+          # Pas de sonde de vie : une tâche bloquée est abandonnée par ARQ (JOB_TIMEOUT) et reprise ailleurs.
           command: ["arq", "app.worker.WorkerSettings"]
-          ports:
-            - { name: metrics, containerPort: 9100 }
-          envFrom:
-            - configMapRef: { name: simplmarket-config }
-            - secretRef: { name: simplmarket-secrets }
-          # Le serveur de métriques démarre avec le worker : s'il ne répond plus, le worker est bloqué.
-          livenessProbe:
-            tcpSocket: { port: metrics }
-            initialDelaySeconds: 30
-            periodSeconds: 15
-            failureThreshold: 4
+          {{- include "simplmarket.environnement" . | nindent 10 }}
+          env:
+            - { name: OTEL_SERVICE_NAME, value: worker }
           {{- include "simplmarket.conteneur" . | nindent 10 }}
           resources:
             requests: { cpu: 50m, memory: 160Mi }
             limits: { cpu: 500m, memory: 512Mi }
-          volumeMounts:
-            - { name: tmp, mountPath: /tmp }
-      volumes:
-        - { name: tmp, emptyDir: {} }
+          {{- include "simplmarket.montages" . | nindent 10 }}
+      {{- include "simplmarket.volumes" . | nindent 6 }}

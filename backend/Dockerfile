@@ -13,8 +13,7 @@ COPY app ./app
 RUN useradd --create-home --uid 1000 app
 USER app
 
-# 8000 : API ; 9100 : métriques du worker
-EXPOSE 8000 9100
+EXPOSE 8000
 
 # API par défaut. Pour le worker : arq app.worker.WorkerSettings
 CMD ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]

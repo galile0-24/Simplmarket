@@ -25,8 +25,36 @@ topologySpreadConstraints:
     labelSelector: { matchLabels: { app: {{ . }} } }
 {{- end }}
 
-{{/* Une nouvelle configuration ou un nouveau secret redémarre les pods qui les lisent. */}}
+{{/* Une nouvelle configuration redémarre les pods qui la lisent. */}}
 {{- define "simplmarket.empreintes" -}}
 checksum/config: {{ include (print .Template.BasePath "/config.yaml") . | sha256sum }}
-checksum/secrets: {{ .Values.empreinteSecrets | quote }}
+{{- end }}
+
+{{/* Pods de l'api et du worker : identité de l'application (jeton Entra ID injecté par AKS). */}}
+{{- define "simplmarket.identite" -}}
+serviceAccountName: simplmarket
+{{- end }}
+
+{{/* Variables communes à l'api et au worker : configuration, puis secrets recopiés depuis Key Vault. */}}
+{{- define "simplmarket.environnement" -}}
+envFrom:
+  - configMapRef: { name: simplmarket-config }
+  - secretRef: { name: simplmarket-secrets }
+{{- end }}
+
+{{/* Monter le coffre est ce qui crée et tient à jour le Secret « simplmarket-secrets » (secrets.yaml). */}}
+{{- define "simplmarket.volumes" -}}
+volumes:
+  - { name: tmp, emptyDir: {} }
+  - name: coffre
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes: { secretProviderClass: simplmarket }
+{{- end }}
+
+{{- define "simplmarket.montages" -}}
+volumeMounts:
+  - { name: tmp, mountPath: /tmp }
+  - { name: coffre, mountPath: /mnt/coffre, readOnly: true }
 {{- end }}

@@ -12,10 +12,9 @@ from datetime import datetime, timezone
 
 from arq import Retry
 from arq.connections import RedisSettings
-from prometheus_client import Counter, Histogram, start_http_server
 from sqlalchemy import select
 
-from .agents import AGENTS
+from . import telemetrie
 from .config import settings
 from .db import STATUTS_FINAUX, Job, creer_moteur, creer_sessions, initialiser
 from .generation import ErreurDefinitive, ErreurTemporaire
@@ -23,20 +22,9 @@ from .graphe import GRAPHE
 
 log = logging.getLogger(__name__)
 
-ETAPES_EXECUTEES = Counter("etapes_executees_total", "Étapes des agents exécutées", ["etape"])
-JOBS_FINIS = Counter("jobs_finis_total", "Tâches terminées", ["statut", "agent"])
-JOBS_REPRIS = Counter("jobs_repris_total", "Tâches reprises après une interruption")
-DUREE_ETAPE = Histogram(
-    "duree_etape_secondes", "Durée d'une étape des agents", ["etape"],
-    buckets=(1, 2, 5, 10, 20, 30, 60, 120, 300, 600),
-)
-# Séries créées à zéro dès le démarrage : sans elles, Prometheus ne compte pas la première tâche d'un pod.
-for agent in ("auto", *AGENTS):
-    for statut in STATUTS_FINAUX:
-        JOBS_FINIS.labels(statut, agent)
-for etape in ("superviseur", *AGENTS, "relecture"):
-    ETAPES_EXECUTEES.labels(etape)
-    DUREE_ETAPE.labels(etape)
+JOBS_FINIS = telemetrie.MESURES.create_counter("jobs_finis", description="Tâches terminées, par statut et par agent")
+JOBS_REPRIS = telemetrie.MESURES.create_counter("jobs_repris", description="Tâches reprises après une interruption")
+DUREE_ETAPE = telemetrie.MESURES.create_histogram("duree_etape", unit="s", description="Durée d'une étape des agents")
 
 # Nombre d'échanges précédents de la conversation transmis aux agents.
 ECHANGES_HISTORIQUE = 3
@@ -65,7 +53,7 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
             return
 
         if job.statut == "en_cours":
-            JOBS_REPRIS.inc()
+            JOBS_REPRIS.add(1)
             log.info("Reprise de %s après %d étape(s)", job_id, len(job.etapes))
         job.statut = "en_cours"
         job.tentatives += 1
@@ -74,8 +62,7 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
         chrono = {"debut": _maintenant(), "t": time.monotonic()}
 
         async def enregistrer(nom: str, sortie: str, agent: str | None) -> None:
-            DUREE_ETAPE.labels(nom).observe(time.monotonic() - chrono["t"])
-            ETAPES_EXECUTEES.labels(nom).inc()
+            DUREE_ETAPE.record(time.monotonic() - chrono["t"], {"etape": nom})
             if agent:
                 job.agent = agent
             # Nouvelle liste (et pas append) pour que SQLAlchemy voie le changement.
@@ -106,19 +93,19 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
         else:
             job.resultat = final["sorties"]["relecture"]
             job.statut = "termine"
-            JOBS_FINIS.labels("termine", job.agent).inc()
+            JOBS_FINIS.add(1, {"statut": "termine", "agent": job.agent})
         await session.commit()
 
 
 def _echouer(job: Job, message: str) -> None:
     job.statut = "echec"
     job.erreur = message
-    JOBS_FINIS.labels("echec", job.agent).inc()
+    JOBS_FINIS.add(1, {"statut": "echec", "agent": job.agent})
 
 
 async def demarrage(ctx: dict) -> None:
     logging.basicConfig(level=logging.INFO)
-    start_http_server(settings().port_metriques_worker)
+    telemetrie.configurer()
     ctx["moteur"] = creer_moteur()
     await initialiser(ctx["moteur"])
     ctx["sessions"] = creer_sessions(ctx["moteur"])

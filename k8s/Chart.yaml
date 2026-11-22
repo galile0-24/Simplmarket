@@ -1,5 +1,10 @@
 apiVersion: v2
 name: simplmarket
-description: Frontend, API, workers et Redis de Simplmarket. Installé par Terraform (infrastructure/modules/app).
+description: Simplmarket dans AKS (frontend, API, workers, Redis) et son point d'entrée HTTPS Traefik. Déployé par deploiement/deployer.sh.
 type: application
-version: 1.0.0
+version: 2.0.0
+dependencies:
+  # Point d'entrée : Internet -> Azure Load Balancer -> Traefik, avec un certificat Let's Encrypt.
+  - name: traefik
+    version: 42.3.1
+    repository: https://traefik.github.io/charts

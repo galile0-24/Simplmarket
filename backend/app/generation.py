@@ -1,10 +1,9 @@
-"""Appels au modèle : par l'API Claude ou Gemini, ou simulés (gratuits) pour les tests et la démo cloud."""
+"""Appels au modèle : par l'API Gemini, ou simulés (gratuits) pour les tests et la démo cloud."""
 import asyncio
 import json
 import logging
 import re
 
-import anthropic
 import httpx
 from google import genai
 from google.genai import errors as genai_errors
@@ -15,20 +14,7 @@ from .config import settings
 
 log = logging.getLogger(__name__)
 
-# Modèles qui acceptent le repli automatique côté serveur en cas de refus.
-MODELES_AVEC_REPLI = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5"}
-
-OUTILS_SERVEUR = {
-    "web_search": {"type": "web_search_20260209", "name": "web_search", "max_uses": 5},
-    "web_fetch": {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 3},
-}
-# Les variantes à filtrage dynamique ne sont pas disponibles sur Haiku : versions de base.
-OUTILS_SERVEUR_BASE = {
-    "web_search": {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
-    "web_fetch": {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 3},
-}
-
-# Équivalents Gemini des outils serveur : recherche Google et lecture d'URL.
+# Outils de Gemini : recherche Google et lecture d'URL.
 OUTILS_GEMINI = {
     "web_search": genai_types.Tool(google_search=genai_types.GoogleSearch()),
     "web_fetch": genai_types.Tool(url_context=genai_types.UrlContext()),
@@ -45,9 +31,6 @@ TITRE_SOURCES = "\n\n## Sources\n"
 DELAI_GEMINI_MS = 180_000
 # Gemini signale un refus par ces raisons d'arrêt, avec une réponse vide.
 ARRETS_REFUS_GEMINI = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "OTHER"}
-
-# Un tour d'outils serveur trop long est mis en pause par l'API : on le relance au plus ce nombre de fois.
-MAX_REPRISES_PAUSE = 5
 
 
 class ErreurDefinitive(Exception):
@@ -69,64 +52,8 @@ async def appeler_modele(
     effort: str | None = None,
     schema: dict | None = None,
 ) -> str:
-    """Appelle le fournisseur choisi par GENERATEUR."""
-    appel = appeler_gemini if settings().generateur == "gemini" else appeler_claude
-    return await appel(system, contenu, outils, effort, schema)
-
-
-async def appeler_claude(
-    system: str,
-    contenu: str,
-    outils: tuple[str, ...] = (),
-    effort: str | None = None,
-    schema: dict | None = None,
-) -> str:
-    reglages = settings()
-    client = anthropic.AsyncAnthropic(api_key=reglages.anthropic_api_key or None)
-    options: dict = {}
-    if reglages.modele in MODELES_AVEC_REPLI:
-        options = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
-    if outils:
-        catalogue = OUTILS_SERVEUR_BASE if "haiku" in reglages.modele else OUTILS_SERVEUR
-        options["tools"] = [catalogue[nom] for nom in outils]
-    config_sortie: dict = {"effort": effort or reglages.effort}
-    if schema:
-        config_sortie["format"] = {"type": "json_schema", "schema": schema}
-
-    messages: list = [{"role": "user", "content": contenu}]
-    try:
-        for _ in range(MAX_REPRISES_PAUSE + 1):
-            reponse = await client.beta.messages.create(
-                model=reglages.modele,
-                max_tokens=16000,
-                output_config=config_sortie,
-                system=system,
-                messages=messages,
-                **options,
-            )
-            if reponse.stop_reason != "pause_turn":
-                break
-            messages = [*messages, {"role": "assistant", "content": reponse.content}]
-    except (
-        anthropic.RateLimitError,
-        anthropic.OverloadedError,
-        anthropic.ServiceUnavailableError,
-        anthropic.InternalServerError,
-        anthropic.APIConnectionError,
-    ) as e:
-        raise ErreurTemporaire(str(e)) from e
-    except anthropic.APIStatusError as e:
-        log.warning("API Claude (%s) : %s", e.status_code, e.message)
-        raise ErreurDefinitive(f"Le modèle n'a pas pu traiter cette demande (erreur {e.status_code}).") from e
-
-    if reponse.stop_reason == "refusal":
-        raise ErreurDefinitive("Le modèle a refusé cette demande.")
-    # Avec des outils, le texte écrit avant les recherches (« Je vais chercher… ») n'est pas la réponse :
-    # on garde le texte qui suit le dernier bloc d'outil.
-    blocs = list(reponse.content)
-    dernier_outil = max((i for i, b in enumerate(blocs) if b.type != "text"), default=-1)
-    texte = "".join(b.text for b in blocs[dernier_outil + 1 :] if b.type == "text").strip()
-    return texte or "".join(b.text for b in blocs if b.type == "text").strip()
+    """Point d'entrée unique des agents vers le modèle (remplacé par un faux dans les tests)."""
+    return await appeler_gemini(system, contenu, outils, effort, schema)
 
 
 async def appeler_gemini(
