@@ -1,6 +1,6 @@
 """Consommation des modèles d'IA : tokens, recherches web et coût estimé de chaque appel.
 
-Les appels sont notés là où ils partent (generation.appeler_claude / appeler_compatible) dans un collecteur
+Les appels sont notés là où ils partent (generation.appeler_claude / appeler_gemini / appeler_compatible) dans un collecteur
 propre à la tâche en cours (variable de contexte), puis enregistrés en base par celui qui a lancé le travail :
 le worker pour une mission, l'API pour une détection de site, un aperçu ou une campagne Google Ads.
 """

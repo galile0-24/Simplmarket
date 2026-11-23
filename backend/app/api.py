@@ -3,7 +3,9 @@
 Lancement : uvicorn app.api:app --host 0.0.0.0 --port 8000
 Aucune route n'attend les agents : elles répondent tout de suite, le worker fait le travail.
 """
+import asyncio
 import json
+import logging
 import secrets
 import socket
 import uuid
@@ -13,29 +15,53 @@ from typing import Literal
 
 from arq import create_pool
 from arq.connections import RedisSettings
+import fastapi
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse, RedirectResponse
-from prometheus_client import Counter, make_asgi_app
+from opentelemetry.metrics import Observation
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, delete, func, select, text
 
+from . import telemetrie
 from .agents import AGENTS
 from .config import settings
 from .generation import (
     FOURNISSEURS, ErreurDefinitive, ErreurTemporaire, disponible, extraire_plan_ads, modele_de, proposer_reponse,
 )
 from .semaine import active as semaine_active
-from .stockage import stockage
+from .stockage import archiver, stockage
 from .apercu import AGENTS_PUBLIES, Apercu, preparer
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .detection import MISSIONS_GENERIQUES, Detection, appliquer, detecter, normaliser
 from .themes import CATALOGUE, CLES_INTERNES, SECTEURS_SENSIBLES, THEME_PAR_DEFAUT, Theme
 from . import audit, auth, boite, credits, diffusion, facturation, google, medias, reseaux
 from .auth import exiger_connexion
-from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Media, Publication, JoueurSemaine, Marque, Objectif, Semaine, cle_espace, creer_moteur, creer_sessions, initialiser
+from .db import STATUTS_FINAUX, Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Media, Publication, JoueurSemaine, Marque, Objectif, Semaine, cle_espace, creer_moteur, creer_sessions, initialiser
 
+# Avant la création de l'application FastAPI : ses requêtes sont alors suivies par Application Insights.
+telemetrie.configurer()
+
+log = logging.getLogger(__name__)
 POD = socket.gethostname()
-JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
+JOBS_CREES = telemetrie.MESURES.create_counter("jobs_crees", description="Tâches confiées aux agents")
+# Dernière mesure de la file, relue par Application Insights à chaque envoi de métriques.
+FILE = {"taches": 0}
+telemetrie.MESURES.create_observable_gauge(
+    "jobs_en_file",
+    callbacks=[lambda _: [Observation(FILE["taches"])]],
+    description="Tâches en attente ou en cours (la mesure que suit KEDA)",
+)
+
+
+async def mesurer_file(sessions) -> None:
+    while True:
+        try:
+            async with sessions(info={"systeme": True}) as session:
+                requete = select(func.count()).select_from(Job).where(Job.statut.not_in(STATUTS_FINAUX))
+                FILE["taches"] = await session.scalar(requete)
+        except Exception:
+            log.warning("Mesure de la file impossible", exc_info=True)
+        await asyncio.sleep(15)
 
 
 @asynccontextmanager
@@ -45,15 +71,17 @@ async def cycle_de_vie(app: FastAPI):
     app.state.moteur = moteur
     app.state.sessions = creer_sessions(moteur)
     app.state.file = await create_pool(RedisSettings.from_dsn(settings().redis_url))
+    mesure = asyncio.create_task(mesurer_file(app.state.sessions))
     yield
+    mesure.cancel()
     await app.state.file.aclose()
     await moteur.dispose()
 
 
+# fastapi.FastAPI, et non le FastAPI importé plus haut : configurer() l'a remplacée par la version suivie,
+# qui respecte OTEL_PYTHON_FASTAPI_EXCLUDED_URLS (les sondes de Kubernetes ne sont pas envoyées).
 # Toutes les routes exigent un client connecté, sauf celles listées dans auth.PUBLIQUES.
-app = FastAPI(title="Pilote agence marketing", lifespan=cycle_de_vie, dependencies=[Depends(exiger_connexion)])
-# Métriques Prometheus : lues sur le réseau interne (api:8000), bloquées par le proxy public.
-app.mount("/metrics", make_asgi_app())
+app = fastapi.FastAPI(title="Pilote agence marketing", lifespan=cycle_de_vie, dependencies=[Depends(exiger_connexion)])
 app.include_router(auth.router)
 
 
@@ -278,7 +306,7 @@ async def _creer(
     await session.commit()
     # L'identifiant ARQ est celui de la tâche : la même tâche ne peut pas être mise deux fois en file.
     await request.app.state.file.enqueue_job("traiter_job", str(job.id), _job_id=str(job.id))
-    JOBS_CREES.labels(agent).inc()
+    JOBS_CREES.add(1, {"agent": agent})
     return job
 
 
@@ -333,12 +361,19 @@ async def apercu_job(job_id: uuid.UUID, session=Depends(session_db)):
 
 @app.post("/jobs/{job_id}/approuver", response_model=JobSortie)
 async def approuver_job(job_id: uuid.UUID, session=Depends(session_db)):
-    """Validation humaine du livrable."""
+    """Validation humaine du livrable : il est archivé dans Blob Storage, puis marqué approuvé."""
     job = await session.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "Tâche introuvable")
     if job.statut != "termine":
         raise HTTPException(409, "Seul un livrable terminé peut être approuvé")
+    agent = AGENTS[job.agent].nom if job.agent in AGENTS else job.agent
+    livrable = f"# {job.demande}\n\n*{agent}, {job.maj_le:%d/%m/%Y}*\n\n{job.resultat}\n"
+    try:
+        await archiver(f"{job.id}.md", livrable)
+    except Exception:
+        log.exception("Archivage du livrable %s impossible", job_id)
+        raise HTTPException(503, "Archivage du livrable impossible : réessayez dans un instant")
     job.approuve = True
     await session.commit()
     return job
@@ -700,7 +735,9 @@ async def enregistrer_marque(entree: MarqueEntree, session=Depends(session_db)):
 
 @app.get("/info")
 async def info():
-    return {"pod": POD, "generateur": settings().generateur, "modele": settings().modele}
+    reglages = settings()
+    modele = {"gemini": reglages.modele_gemini, "claude": reglages.modele}.get(reglages.generateur, "simulé")
+    return {"pod": POD, "generateur": reglages.generateur, "modele": modele}
 
 
 @app.get("/health")
@@ -712,18 +749,21 @@ async def sante():
 @app.get("/ready")
 async def pret(request: Request, response: Response):
     """Sonde de disponibilité : PostgreSQL et Redis sont joignables."""
+    # Le détail d'une panne (adresses, hôtes internes) reste dans les journaux, jamais dans la réponse.
     verifications = {}
     try:
         async with request.app.state.moteur.connect() as conn:
             await conn.execute(text("SELECT 1"))
         verifications["postgres"] = "ok"
-    except Exception as e:
-        verifications["postgres"] = str(e)
+    except Exception:
+        log.warning("PostgreSQL injoignable", exc_info=True)
+        verifications["postgres"] = "injoignable"
     try:
         await request.app.state.file.ping()
         verifications["redis"] = "ok"
-    except Exception as e:
-        verifications["redis"] = str(e)
+    except Exception:
+        log.warning("Redis injoignable", exc_info=True)
+        verifications["redis"] = "injoignable"
 
     pret_ = all(v == "ok" for v in verifications.values())
     if not pret_:

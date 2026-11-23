@@ -1,0 +1,112 @@
+name: ci
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  # Redéployer à la main (Actions > ci > Run workflow), par exemple après un terraform apply depuis zéro.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install -r backend/requirements-dev.txt
+      - name: Tests
+        working-directory: backend
+        run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dépendances
+        run: helm dependency update k8s
+      - name: Lint et rendu
+        run: |
+          valeurs="--set registre=acr.example.io,version=test,domaine=exemple.fr,azure.clientId=x,azure.tenantId=x,azure.keyVault=x"
+          helm lint k8s $valeurs
+          helm template simplmarket k8s -n simplmarket $valeurs > /dev/null
+
+  images:
+    # Les images ne sont poussées qu'au déploiement : ici, on vérifie seulement qu'elles se construisent.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker build
+        run: |
+          docker build -t simplmarket-backend backend
+          docker build -t simplmarket-frontend frontend
+
+  secrets:
+    # Bloque un commit qui contiendrait une clé ou un mot de passe.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 detect --source=/repo --no-banner --redact
+
+  # Déploiement continu : chaque fusion dans main construit les images, les pousse dans ACR et met à jour
+  # l'application dans AKS, si tout est vert et si l'environnement existe. Actif quand la variable
+  # DEPLOIEMENT_CONTINU vaut « true ».
+  deploy:
+    needs: [backend, frontend, chart, secrets]
+    if: github.event_name != 'pull_request' && vars.DEPLOIEMENT_CONTINU == 'true'
+    runs-on: ubuntu-latest
+    concurrency: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SUFFIXE: ${{ vars.SUFFIXE }}
+      REGISTRE: acrsimplmarket${{ vars.SUFFIXE }}
+      VERSION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      # Connexion sans mot de passe stocké : GitHub prouve son identité à Azure (OIDC).
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # Après un terraform destroy, une fusion ne doit rien recréer ni échouer.
+      - name: Environnement allumé ?
+        id: environnement
+        run: echo "allume=$(az aks show -g rg-simplmarket -n aks-simplmarket --query name -o tsv 2>/dev/null | grep -c . || true)" >> "$GITHUB_OUTPUT"
+      - name: Construire et pousser les images
+        if: steps.environnement.outputs.allume == '1'
+        run: |
+          az acr login -n "$REGISTRE"
+          for image in backend frontend; do
+            docker build -t "$REGISTRE.azurecr.io/simplmarket-$image:$VERSION" "$image"
+            docker push "$REGISTRE.azurecr.io/simplmarket-$image:$VERSION"
+          done
+      - name: Déployer dans AKS
+        if: steps.environnement.outputs.allume == '1'
+        run: bash deploiement/deployer.sh "$VERSION"

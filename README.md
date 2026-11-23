@@ -18,6 +18,12 @@ Depuis un seul espace, le client peut :
 L'interface s'adapte à chaque entreprise : à partir de son site, Simplmarket reprend son logo, sa couleur et
 son secteur. Chaque client dispose d'un espace isolé.
 
+Ce dépôt contient l'**application** : code, images Docker, chart Helm et pipeline CI/CD.
+L'infrastructure Azure (Terraform) et le rapport sont dans le dépôt
+**[Simplmarket-infra](https://github.com/mehdi182003/Simplmarket-infra)**.
+
+## Ce que fait l'application
+
 Chaque demande suit le même chemin :
 
 ```
@@ -31,19 +37,21 @@ superviseur ──> un des 6 agents ──> relecture
 ```
 
 - Le **superviseur** choisit l'agent adapté (on peut aussi l'imposer).
-- L'**agent** produit le livrable ; les agents SEO et Veille font de vraies recherches sur le web.
+- L'**agent** produit le livrable ; l'agent SEO lit l'URL donnée, et les agents SEO et Veille cherchent aussi sur
+  le web quand `RECHERCHE_WEB` est activé (impossible sur l'offre gratuite de Gemini).
 - La **relecture** vérifie et améliore le livrable avant de le rendre.
 - Le **profil de marque** (nom, cible, ton, concurrents) sert de contexte à tous les agents.
-- On peut poursuivre une conversation (« ajoute une version Instagram ») et **approuver** un livrable.
+- On peut poursuivre une conversation (« ajoute une version Instagram ») et **approuver** un livrable :
+  il est alors archivé dans Azure Blob Storage.
 
 ```
-navigateur ──> frontend (nginx) ──/api──> api (FastAPI) ──> PostgreSQL (tâches, étapes, marque)
-                                              │
-                                              └──> Redis (file ARQ) ──> worker ×N (LangGraph) ──> API Claude
+navigateur ──> Traefik (HTTPS) ──> frontend (nginx) ──/api──> api (FastAPI) ──> PostgreSQL (tâches, marque)
+                                                                │      └──> Blob Storage (livrables approuvés)
+                                                                └──> Redis (file ARQ) ──> worker ×N (LangGraph) ──> API Gemini
 ```
 
-Par défaut la génération est **simulée** (gratuite, livrables types), pratique pour développer et pour
-les tests de charge. Avec `GENERATEUR=claude`, chaque agent appelle réellement Claude.
+Par défaut, la génération est **simulée** : elle est gratuite, renvoie des livrables types et sert au développement et aux
+tests de charge. Avec `GENERATEUR=gemini`, chaque agent appelle réellement le modèle.
 
 ## Lancer en local
 
@@ -58,69 +66,85 @@ docker compose up --build -d
 - API : http://localhost:8000 (documentation interactive sur `/docs`)
 - Logs des workers : `docker compose logs -f worker`
 
+En local, rien n'est envoyé à Azure : l'archivage Blob et Application Insights ne s'activent que si leurs
+variables sont renseignées.
+
 ### Sans Docker (développement de l'appli)
 
 PostgreSQL et Redis doivent tourner en local (par exemple `docker compose up -d db redis`).
 
 ```bash
 cd backend
-python -m venv .venv && .venv/Scripts/pip install -r requirements.txt
+python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt
+echo "DATABASE_URL=postgresql+asyncpg://agence:agence@localhost:5432/agence" > .env    # base locale de docker compose
 .venv/Scripts/uvicorn app.api:app --reload --port 8000     # terminal 1
 .venv/Scripts/arq app.worker.WorkerSettings                # terminal 2
 cd ../frontend && npm install && npm run dev               # terminal 3 : http://localhost:5173
 ```
 
-## Répartition du travail cloud
+Tests : `cd backend && .venv/Scripts/pytest`. Ils ne font aucun appel réseau.
 
-L'application est terminée côté code : il reste à la déployer et à l'exploiter sur Azure.
-Les informations nécessaires (images, variables, sondes, métriques) sont dans les sections suivantes.
+## Pipeline CI/CD (GitHub Actions)
 
-### Mehdi : déploiement sur AKS
+GitHub Flow : `main` est protégée, chaque changement passe par une branche `feature/` et une pull request, et ne
+peut être fusionné que si la CI est verte.
 
-1. Créer le registre **ACR** et y pousser les deux images (`backend`, `frontend`) avec un tag par version.
-2. Créer le cluster **AKS** et le relier à l'ACR.
-3. Fournir **PostgreSQL** (Azure Database for PostgreSQL, serveur flexible) et **Redis**
-   (Azure Cache for Redis, ou un Deployment Redis dans le cluster).
-4. Écrire les manifestes Kubernetes :
-   - Deployment + Service `api` (2 réplicas, sondes `/health` et `/ready`) ;
-   - Deployment `worker` (même image, commande `arq app.worker.WorkerSettings`) ;
-   - Deployment + Service `frontend` (variable `API_URL` vers le Service `api`) ;
-   - Ingress exposant le frontend ;
-   - ConfigMap pour les variables, Secret (ou Key Vault) pour `ANTHROPIC_API_KEY` et le mot de passe PostgreSQL ;
-   - `requests` / `limits` CPU et mémoire sur chaque conteneur.
-5. Vérifier en mode simulé que l'interface fonctionne de bout en bout, puis passer `GENERATEUR=claude`.
+| Job | Quand | Ce qu'il vérifie ou fait |
+|---|---|---|
+| `backend` | chaque push et pull request | `pytest` (tests sans réseau) |
+| `frontend` | idem | `npm ci` et `npm run build` |
+| `chart` | idem | `helm lint` et rendu du chart |
+| `secrets` | idem | Gitleaks sur tout l'historique |
+| `images` | pull request | `docker build` des deux images |
+| `deploy` | fusion dans `main`, ou « Run workflow » | construit les images, les pousse dans **ACR** avec le commit pour tag, puis met à jour AKS |
 
-**Livrable** : l'application accessible par une URL publique, et les manifestes dans `k8s/`.
+Le job `deploy` se connecte à Azure par **OIDC** (sans mot de passe stocké), avec une identité managée qui
+n'accepte que la branche `main`. Il ne fait rien si l'environnement est éteint (`terraform destroy`).
+Il est actif quand la variable du dépôt `DEPLOIEMENT_CONTINU` vaut `true`.
 
-### Mokhmad : mise à l'échelle, supervision et automatisation
+Configuration du dépôt (Settings > Secrets and variables > Actions) :
+- **secrets :** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` ;
+- **variables :** `SUFFIXE` (celui de `prod.tfvars` dans le dépôt d'infrastructure) et `DEPLOIEMENT_CONTINU`.
 
-1. Installer **KEDA** et créer le ScaledObject des workers sur la requête PostgreSQL
-   (voir « Mise à l'échelle des workers »), avec un minimum de 1 et un maximum de 10 workers.
-   Ajouter un HPA sur le CPU pour l'`api`.
-2. Installer **Prometheus + Grafana**, collecter `/metrics` (api) et `:9100/metrics` (worker),
-   et construire un tableau de bord : tâches en file, tâches finies par agent, durée des étapes, reprises.
-3. Écrire le pipeline **GitHub Actions** : à chaque push sur `main`, construire les images,
-   les pousser dans l'ACR et mettre à jour les Deployments.
-4. Préparer la **démo** (voir « Scénario de démo ») : test de charge, montée en charge des workers,
-   suppression d'un pod pendant le traitement.
+## Déploiement sur Azure
 
-**Livrable** : workers qui s'adaptent à la charge, tableau de bord Grafana, déploiement automatique.
+1. **Infrastructure :** `terraform apply -var-file=prod.tfvars` dans le dépôt
+   [Simplmarket-infra](https://github.com/mehdi182003/Simplmarket-infra). Cette commande crée le réseau, AKS, ACR,
+   PostgreSQL, Blob, Key Vault, l'identité de l'application et la supervision.
+2. **Application :** Actions > ci > **Run workflow** sur `main`. Le pipeline construit les images, les pousse dans
+   ACR et installe le chart `k8s/` avec `deploiement/deployer.sh`.
 
-### Ordre de travail
+`deploiement/deployer.sh` lit dans Azure les valeurs dont le chart a besoin : registre, identité, coffre, stockage
+et Application Insights. Aucune n'est secrète. Il installe ensuite le chart par `az aks command invoke`. La
+commande passe par Azure Resource Manager et s'exécute dans le cluster. L'API Kubernetes reste ainsi fermée à
+Internet, sauf aux adresses des administrateurs.
 
-Mehdi commence par l'ACR et le cluster ; Mokhmad prépare en parallèle le pipeline GitHub Actions et le
-tableau de bord en local (`docker compose`, métriques sur `localhost:8000/metrics`). Dès que l'application
-tourne sur AKS, Mokhmad y installe KEDA, Prometheus et Grafana.
+Dans le cluster (espace `simplmarket`, Pod Security « restricted ») :
 
-## Contrat avec l'équipe cloud
+| Élément | Rôle |
+|---|---|
+| Traefik (dépendance du chart) | Point d'entrée HTTPS derrière l'Azure Load Balancer, certificat Let's Encrypt |
+| `frontend` ×2 | nginx, sans root |
+| `api` 2 à 4 (HPA sur le CPU) | FastAPI |
+| `worker` 1 à 6 (KEDA, scaler PostgreSQL) | ARQ + LangGraph |
+| `redis` | File ARQ, persistance AOF sur disque ZRS |
+| `SecretProviderClass` | Secrets lus dans **Key Vault** par le pilote CSI, avec l'identité de l'application |
+| `ServiceAccount` | **Workload Identity** : les pods agissent comme l'identité managée, sans secret |
+| NetworkPolicies | Refus par défaut ; seuls Internet → Traefik → frontend → api → redis et worker → redis sont ouverts |
+
+Changer un secret (par exemple la clé Gemini) : `terraform apply` dans le dépôt d'infrastructure met le coffre à
+jour. Le pilote CSI recopie la nouvelle valeur en 2 minutes, puis
+`kubectl -n simplmarket rollout restart deploy/api deploy/worker` la donne aux pods.
+
+## Contrat de l'application
 
 ### Images
 
 | Image | Dossier | Commande | Port |
 |---|---|---|---|
 | backend (API) | `backend/` | par défaut (`uvicorn app.api:app --host 0.0.0.0 --port 8000`) | 8000 |
-| backend (worker) | même image | `arq app.worker.WorkerSettings` | 9100 (métriques) |
-| frontend | `frontend/` | par défaut (nginx) | 80 |
+| backend (worker) | même image | `arq app.worker.WorkerSettings` | aucun |
+| frontend | `frontend/` | par défaut (nginx, sans root) | 8080 |
 
 L'API et le worker partagent la même image : un seul build, deux Deployments.
 
@@ -128,79 +152,78 @@ L'API et le worker partagent la même image : un seul build, deux Deployments.
 
 | Variable | Utilisée par | Défaut | Rôle |
 |---|---|---|---|
-| `DATABASE_URL` | api, worker | `postgresql+asyncpg://agence:agence@localhost:5432/agence` | Connexion PostgreSQL (pilote `asyncpg` obligatoire) |
+| `DATABASE_URL` | api, worker | **obligatoire** | **Secret** (Key Vault) : connexion PostgreSQL, pilote `asyncpg` |
 | `REDIS_URL` | api, worker | `redis://localhost:6379/0` | File d'attente |
-| `GENERATEUR` | worker | `simule` | `simule` (gratuit) ou `claude` |
-| `ANTHROPIC_API_KEY` | worker | vide | **Secret** : à mettre dans Key Vault ou un Secret Kubernetes |
-| `MODELE` | worker | `claude-opus-5-5` | `claude-haiku-5-5` est bien moins cher pour les tests de charge |
+| `GENERATEUR` | worker | `simule` | `simule` (gratuit) ou `gemini` |
+| `GEMINI_API_KEY` | worker | vide | **Secret** (Key Vault) |
+| `MODELE_GEMINI` | worker | `gemini-3.5-flash-lite` | Modèle Gemini utilisé |
+| `RECHERCHE_WEB` | worker | `true` | `false` sur l'offre gratuite de Gemini : pas de recherche Google, mais lecture des URL données |
 | `EFFORT` | worker | `medium` | `low`, `medium` ou `high` |
-| `DUREE_ETAPE_SIMULEE` | worker | `3` | Secondes pour l'étape de l'agent en mode simulé (superviseur : 1/3, relecture : 1/2) |
-| `JOB_TIMEOUT` | worker | `600` | Au-delà, une tâche est considérée comme perdue et reprise ailleurs (un agent avec recherche web peut prendre plusieurs minutes) |
-| `JOBS_PAR_WORKER` | worker | `5` | Tâches traitées en parallèle par un worker |
-| `API_URL` | frontend | `http://api:8000` | Adresse de l'API vue depuis nginx (le Service Kubernetes) |
+| `DUREE_ETAPE_SIMULEE` | worker | `3` | Secondes pour l'étape de l'agent en mode simulé |
+| `JOB_TIMEOUT` | worker | `600` | Au-delà, une tâche est considérée comme perdue et reprise ailleurs |
+| `JOBS_PAR_WORKER` | worker | `5` | Tâches traitées en parallèle par un worker, et cible de KEDA |
+| `STOCKAGE_URL` | api | vide | Compte Blob des livrables approuvés ; vide : pas d'archivage |
+| `CONTENEUR_LIVRABLES` | api | `livrables` | Conteneur Blob |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | api, worker | vide | Télémétrie vers Application Insights ; vide : rien n'est envoyé |
+| `OTEL_SERVICE_NAME` | api, worker | – | Nom du service dans Application Insights (`api` ou `worker`) |
+| `API_URL` | frontend | `http://api:8000` | Adresse de l'API vue depuis nginx |
 
 ### Routes de l'API
 
 | Route | Rôle |
 |---|---|
 | `POST /jobs` | `{demande, agent: "auto"\|"contenu"\|"seo"\|"ads"\|"veille"\|"social"\|"reporting", conversation_id?}` → 202 |
-| `GET /jobs/{id}` · `POST /jobs/{id}/approuver` | État d'une tâche · validation humaine |
+| `GET /jobs/{id}` · `POST /jobs/{id}/approuver` | État d'une tâche · validation humaine et archivage dans Blob |
 | `POST /jobs/lot` | `{nombre}` : test de charge |
 | `GET /conversations` · `GET /conversations/{id}` · `DELETE /conversations/{id}` | Fils de discussion |
 | `GET /agents` | Catalogue des agents |
-| `GET /marque` · `PUT /marque` | Profil de marque |
+| `GET /marque` · `PUT /marque` | Profil de marque (le test de disponibilité d'Azure Monitor lit `/api/marque`) |
+| `GET /health` · `GET /ready` | Sondes de Kubernetes : vie du processus · PostgreSQL et Redis joignables (sinon 503) |
 
-### Sondes et métriques
+nginx renvoie 404 sur `/api/health`, `/api/ready` et `/api/docs` : ces routes ne sortent pas du cluster.
 
-| Route | Service | Usage |
-|---|---|---|
-| `GET /health` | api | Sonde de vie (`livenessProbe`) : répond dès que le processus tourne |
-| `GET /ready` | api | Sonde de disponibilité (`readinessProbe`) : 503 si PostgreSQL ou Redis est injoignable |
-| `GET /metrics` | api | Prometheus : `jobs_crees_total{agent}` |
-| `:9100/metrics` | worker | Prometheus : `etapes_executees_total{etape}`, `jobs_finis_total{statut,agent}`, `jobs_repris_total`, `duree_etape_secondes` |
-| `GET /healthz` | frontend | Sonde nginx |
+### Télémétrie (Application Insights)
+
+- Requêtes HTTP de l'API, appels sortants (Gemini, Blob) et journaux des loggers `app.*`. Les sondes ne sont pas envoyées.
+- Métriques : `jobs_crees{agent}`, `jobs_en_file` (la mesure que suit KEDA), `jobs_finis{statut,agent}`,
+  `jobs_repris`, `duree_etape{etape}`.
 
 ### Garanties de l'appli
 
-- **Aucun état local** : tout est dans PostgreSQL et Redis. On peut lancer autant de copies de l'API
+- **Aucun état local** : tout est dans PostgreSQL, Redis et Blob. On peut lancer autant de copies de l'API
   et du worker qu'on veut, et en tuer n'importe laquelle.
-- **Tables créées au démarrage** (verrou PostgreSQL, sans risque si plusieurs pods démarrent ensemble).
-  L'API et le worker attendent jusqu'à 30 s que la base réponde.
+- **Tables créées au démarrage**, avec un verrou PostgreSQL : rien ne casse si plusieurs pods démarrent ensemble.
 - **Reprise après panne** : si un worker meurt en pleine tâche, un autre la reprend après la dernière
-  étape enregistrée. Arrêt propre (SIGTERM, `kubectl delete pod`) : ARQ remet la tâche en file, reprise en quelques secondes.
-  Arrêt brutal (nœud perdu) : reprise après `JOB_TIMEOUT` + 10 s.
-  Les étapes du graphe déjà faites (superviseur, agent) ne sont pas refaites : pas de double facturation Claude.
-- **Logs** sur la sortie standard.
+  étape enregistrée. Après un arrêt propre (SIGTERM), la reprise prend quelques secondes ; après un arrêt brutal,
+  `JOB_TIMEOUT` + 10 s. Les étapes déjà faites ne sont pas refaites.
+- **Logs** sur la sortie standard, collectés par Container Insights.
 
-### Mise à l'échelle des workers (KEDA)
+## Démonstration des pannes et de l'élasticité
 
-La file ARQ n'est pas une simple liste Redis : utilisez plutôt le scaler **PostgreSQL** de KEDA avec
+`bash demo/pannes.sh <scénario>`, depuis une adresse autorisée sur l'API Kubernetes. Les tâches des scénarios
+passent en simulé : aucun quota Gemini n'est consommé.
 
-```sql
-SELECT COUNT(*) FROM jobs WHERE statut IN ('en_attente', 'en_cours')
-```
+`etat` · `charge` (1 → 6 workers) · `hpa` (2 → 4 pods d'API) · `worker` · `worker-brutal` · `redis` · `api` ·
+`noeud` · `base` · `maj-ratee` · `retablir`
 
-et `targetQueryValue` égal à `JOBS_PAR_WORKER` (5).
-
-## Scénario de démo
-
-1. Onglet **Supervision**, cliquer sur **Test de charge · 20 tâches** (réparties sur les 6 agents) :
-   chaque ligne montre le pod qui a fait chaque étape.
-2. Pendant le traitement : `kubectl delete pod <un-worker>` (en local : `docker stop pilote-agence-worker-1`).
-   Un arrêt brutal (`docker kill`, nœud perdu) ne reprend qu'après `JOB_TIMEOUT` :
-   mettre `JOB_TIMEOUT=60` en mode simulé pour le montrer.
-   Les tâches touchées affichent « reprise ×1 » : leurs premières étapes portent le nom du pod supprimé,
-   les suivantes celui du pod qui a pris le relais.
-3. Avec KEDA, le nombre de workers monte pendant le test de charge puis redescend.
+Le tableau de bord Azure Monitor (lien : `terraform output tableau_de_bord` dans le dépôt d'infrastructure) montre
+pendant ce temps les pods, les nœuds, la file des tâches et les avertissements Kubernetes.
 
 ## Organisation
 
-- `backend/app/api.py` : routes HTTP, sondes, métriques
-- `backend/app/worker.py` : exécution du graphe, reprise, métriques du worker
+- `backend/app/api.py` : routes HTTP, sondes, archivage des livrables approuvés
+- `backend/app/worker.py` : exécution du graphe, reprise
 - `backend/app/graphe.py` : le graphe LangGraph (superviseur → agent → relecture)
 - `backend/app/agents.py` : les 6 agents (consignes, outils web, exemples)
-- `backend/app/generation.py` : appels à Claude (outils serveur, repli en cas de refus) ou simulation
-- `backend/app/db.py` : tables `jobs` et `marque` (l'ancienne table de la v1 est renommée `jobs_v1`)
+- `backend/app/generation.py` : appels à Gemini, ou simulation
+- `backend/app/stockage.py` : archives Blob, avec l'identité managée
+- `backend/app/telemetrie.py` : Application Insights (OpenTelemetry)
+- `backend/app/db.py` : tables `jobs` et `marque`
 - `backend/app/config.py` : variables d'environnement
+- `backend/tests/` : tests automatiques, sans réseau
 - `frontend/src/` : `App.tsx` (en-tête, onglets, conversations), `Conversation.tsx` (chat), `ProfilMarque.tsx`, `Supervision.tsx`
-- `docker-compose.yml` : les 5 services (db, redis, api, worker ×2, frontend)
+- `k8s/` : chart Helm (application et Traefik)
+- `deploiement/` : installation du chart dans AKS
+- `demo/pannes.sh` : démonstration des pannes et de l'élasticité
+- `docker-compose.yml` : les 5 services en local (db, redis, api, worker ×2, frontend)
+- `.github/workflows/ci.yml` : CI de chaque changement, puis déploiement continu

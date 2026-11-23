@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .generation import ErreurDefinitive, ErreurTemporaire, appeler_claude, simule
+from .generation import ErreurDefinitive, ErreurTemporaire, appeler_principal, simule
 
 log = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ async def preparer(agent: str, demande: str, livrable: str) -> Apercu:
         return Apercu()
     if not simule():
         try:
-            texte = await appeler_claude(
+            texte = await appeler_principal(
                 CONSIGNE, f"Demande : {demande}\n\nLivrable :\n\n{livrable}", effort="low", schema=SCHEMA
             )
             return Apercu.model_validate(json.loads(texte))

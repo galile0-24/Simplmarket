@@ -8,7 +8,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "postgresql+asyncpg://agence:agence@localhost:5432/agence"
+    # Obligatoire : aucun identifiant de base dans le code (facteur III des 12-factors).
+    database_url: str
     redis_url: str = "redis://localhost:6379/0"
     # Connexions PostgreSQL gardées ouvertes par processus (API ou worker), et surplus autorisé en pointe.
     # Total à surveiller : (db_pool + db_pool_debordement) x nombre de processus < max_connections de PostgreSQL.
@@ -20,19 +21,21 @@ class Settings(BaseSettings):
     cookie_securise: bool = False
 
     # « simule » : aucun appel payant, chaque étape attend quelques secondes et renvoie un gabarit.
-    # « claude » : chaque agent appelle l'API Claude (avec recherche web pour certains).
-    generateur: Literal["simule", "claude"] = "simule"
+    # « gemini » ou « claude » : le modèle principal des agents (avec recherche web pour certains).
+    generateur: Literal["simule", "claude", "gemini"] = "simule"
     duree_etape_simulee: float = 3.0
     anthropic_api_key: str = ""
     modele: str = "claude-opus-5-5"
+    gemini_api_key: str = ""
+    modele_gemini: str = "gemini-3.5-flash-lite"
+    # Recherche Google des agents : non disponible sur l'offre gratuite des modèles Gemini 3.
+    recherche_web: bool = True
     effort: Literal["low", "medium", "high"] = "medium"
 
-    # Remplaçants : d'autres modèles qui peuvent jouer un poste à la place de Claude
-    # (API compatibles OpenAI). Sans clé, le remplaçant reste sur le banc.
+    # Remplaçants : d'autres modèles qui peuvent jouer un poste à la place du modèle principal.
+    # Sans clé, le remplaçant reste sur le banc.
     deepseek_api_key: str = ""
     modele_deepseek: str = "deepseek-chat"
-    gemini_api_key: str = ""
-    modele_gemini: str = "gemini-flash-latest"
     openai_api_key: str = ""
     modele_openai: str = "gpt-5-mini"
     # Mode simulé : fournisseur qui « tombe en panne », pour voir un remplaçant entrer automatiquement.
@@ -124,7 +127,11 @@ class Settings(BaseSettings):
     job_timeout: int = 600
     max_tentatives: int = 5
     jobs_par_worker: int = 5
-    port_metriques_worker: int = 9100
+
+    # Archives des livrables approuvés (Blob Storage). Vide : pas d'archivage (développement, tests).
+    # L'accès se fait par l'identité managée du pod : aucune clé n'est configurée.
+    stockage_url: str = ""
+    conteneur_livrables: str = "livrables"
 
 
 @lru_cache

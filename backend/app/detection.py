@@ -16,7 +16,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from .generation import ErreurDefinitive, ErreurTemporaire, appeler_claude, simule
+from .generation import ErreurDefinitive, ErreurTemporaire, appeler_principal, simule
 from .identite import AdresseRefusee, en_texte, telecharger
 from .themes import CATALOGUE, SECTEURS_SENSIBLES, THEME_PAR_DEFAUT, est_sensible
 
@@ -228,7 +228,7 @@ def detection_demo(url: str, titre: str, description: str) -> Reponse:
 
 
 async def detection_claude(url: str) -> Reponse:
-    texte = await appeler_claude(consigne(), f"Site à analyser : {url}", outils=("web_fetch",), effort="low")
+    texte = await appeler_principal(consigne(), f"Site à analyser : {url}", outils=("web_fetch",), effort="low")
     objet = re.search(r"\{.*\}", texte, re.S)
     if not objet:
         raise ValueError(f"réponse sans JSON : {texte[:200]}")

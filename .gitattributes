@@ -1,0 +1,4 @@
+# Fins de ligne Unix partout : un script .sh en CRLF ne s'exécute pas sous Linux (conteneurs, CI).
+* text=auto eol=lf
+*.png binary
+*.ico binary

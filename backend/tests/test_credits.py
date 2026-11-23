@@ -148,6 +148,12 @@ def test_bascule_sur_un_modele_qui_a_du_credit(monkeypatch):
     monkeypatch.setattr(generation, "appeler_compatible", compatible)
     monkeypatch.setattr(generation, "appeler_claude", claude)
 
+    async def gemini(**_):
+        joues.append("gemini")
+        return "texte"
+
+    monkeypatch.setattr(generation, "appeler_modele", gemini)
+
     async def simulation():
         return ""
 

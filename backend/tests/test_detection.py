@@ -120,7 +120,7 @@ def test_mode_reel_avec_reponse_de_claude(site, monkeypatch):
         return "Voici mon analyse :\n" + json.dumps(reponse, ensure_ascii=False)
 
     monkeypatch.setattr(detection, "simule", lambda: False)
-    monkeypatch.setattr(detection, "appeler_claude", faux_claude)
+    monkeypatch.setattr(detection, "appeler_principal", faux_claude)
     resultat = detecter_sync("chez-luigi.fr")
     assert resultat.mode == "reel" and resultat.theme_id == "kitchen"
     assert resultat.brand.target == "familles du quartier" and resultat.brand.tone is None
@@ -137,7 +137,7 @@ def test_mode_reel_reponse_inexploitable(site, monkeypatch):
         return '{"theme_id": "kitchen"}'
 
     monkeypatch.setattr(detection, "simule", lambda: False)
-    monkeypatch.setattr(detection, "appeler_claude", faux_claude)
+    monkeypatch.setattr(detection, "appeler_principal", faux_claude)
     resultat = detecter_sync("https://chez-luigi.fr")
     assert not resultat.ok and resultat.theme_id == "neutral"
     assert "n'a pas abouti" in resultat.message

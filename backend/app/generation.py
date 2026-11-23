@@ -1,7 +1,7 @@
-"""Appels au modèle : par l'API Claude, ou simulés (gratuits) pour les tests et la démo cloud.
+"""Appels aux modèles, ou simulation (gratuite) pour les tests et la démo cloud.
 
-Claude est titulaire. DeepSeek, Gemini et GPT sont les remplaçants : on peut les faire jouer à un poste,
-et ils entrent automatiquement si le titulaire échoue.
+GENERATEUR choisit le modèle principal : Claude ou Gemini. Les autres sont les remplaçants : on peut les faire
+jouer à un poste, et ils entrent automatiquement si le titulaire échoue.
 """
 import asyncio
 import base64
@@ -13,6 +13,9 @@ from collections.abc import Awaitable, Callable
 
 import anthropic
 import httpx
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 
 from .agents import AGENTS
 from .config import settings
@@ -31,6 +34,24 @@ OUTILS_SERVEUR_BASE = {
     "web_search": {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
     "web_fetch": {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 3},
 }
+
+# Outils de Gemini : recherche Google et lecture d'URL.
+OUTILS_GEMINI = {
+    "web_search": genai_types.Tool(google_search=genai_types.GoogleSearch()),
+    "web_fetch": genai_types.Tool(url_context=genai_types.UrlContext()),
+}
+# Consigne ajoutée quand un agent devrait chercher sur le web et que RECHERCHE_WEB est désactivé.
+SANS_RECHERCHE = (
+    "\n\nImportant : tu n'as pas accès à la recherche web pour cette demande. N'invente aucune source, aucun lien, "
+    "aucun chiffre récent ni aucun fait daté. Appuie-toi sur tes connaissances générales, indique-le clairement "
+    "dans le livrable et signale ce qui reste à vérifier."
+)
+AVIS_SANS_RECHERCHE = "> ⚠️ Rédigé sans recherche web : les faits, chiffres et annonces sont à vérifier.\n\n"
+TITRE_SOURCES = "\n\n## Sources\n"
+# Au-delà, la tâche est retentée.
+DELAI_GEMINI_MS = 180_000
+# Gemini signale un refus par ces raisons d'arrêt, avec une réponse vide.
+ARRETS_REFUS_GEMINI = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "OTHER"}
 
 # Un tour d'outils serveur trop long est mis en pause par l'API : on le relance au plus ce nombre de fois.
 MAX_REPRISES_PAUSE = 5
@@ -61,31 +82,34 @@ def simule() -> bool:
 # Le titulaire, puis les remplaçants dans l'ordre où ils entrent en jeu.
 FOURNISSEURS = {"claude": "Claude", "deepseek": "DeepSeek", "gemini": "Gemini", "openai": "GPT"}
 
-# Remplaçants : API compatibles OpenAI (adresse, réglage de la clé, réglage du modèle).
-COMPATIBLES = {
-    "deepseek": ("https://api.deepseek.com", "deepseek_api_key", "modele_deepseek"),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini_api_key", "modele_gemini"),
-    "openai": ("https://api.openai.com/v1", "openai_api_key", "modele_openai"),
+# Réglages de chaque fournisseur : clé et modèle.
+REGLAGES = {
+    "claude": ("anthropic_api_key", "modele"),
+    "deepseek": ("deepseek_api_key", "modele_deepseek"),
+    "gemini": ("gemini_api_key", "modele_gemini"),
+    "openai": ("openai_api_key", "modele_openai"),
 }
+# Remplaçants joués par une API compatible OpenAI.
+COMPATIBLES = {"deepseek": "https://api.deepseek.com", "openai": "https://api.openai.com/v1"}
 
 
 def disponible(fournisseur: str) -> bool:
     """Un remplaçant sans clé reste sur le banc (en mode simulé, tout le monde peut jouer)."""
-    if simule() or fournisseur == "claude":
+    if simule() or (fournisseur == "claude" and settings().generateur == "claude"):
         return True
-    return bool(getattr(settings(), COMPATIBLES[fournisseur][1]))
+    return bool(getattr(settings(), REGLAGES[fournisseur][0]))
 
 
 def modele_de(fournisseur: str) -> str:
-    reglages = settings()
-    return reglages.modele if fournisseur == "claude" else getattr(reglages, COMPATIBLES[fournisseur][2])
+    return getattr(settings(), REGLAGES[fournisseur][1])
 
 
 async def appeler_compatible(
     fournisseur: str, system: str, contenu: str, schema: dict | None = None, images: tuple[bytes, ...] = ()
 ) -> str:
     """Appel à un remplaçant par l'API Chat Completions. Pas d'outils serveur : pas de recherche web."""
-    adresse, reglage_cle, _ = COMPATIBLES[fournisseur]
+    adresse = COMPATIBLES[fournisseur]
+    reglage_cle = REGLAGES[fournisseur][0]
     nom = FOURNISSEURS[fournisseur]
     if schema:
         contenu += (
@@ -143,6 +167,9 @@ async def jouer(
     Renvoie (texte, fournisseur qui a joué). Si tout le monde échoue, l'erreur du dernier est levée.
     """
     # Seuls les modèles qui ont encore du crédit jouent (le titulaire passe son tour s'il n'en a plus).
+    # Sans choix du client, le poste revient à Claude : en mode Gemini, c'est Gemini qui le prend.
+    if titulaire == "claude" and settings().generateur == "gemini":
+        titulaire = "gemini"
     ordre = [f for f in (titulaire, *(f for f in FOURNISSEURS if f != titulaire and disponible(f))) if autorise(f)]
     if not ordre:
         raise ErreurDefinitive("Plus de crédit sur aucun modèle : rechargez dans l'onglet Crédits.")
@@ -158,6 +185,13 @@ async def jouer(
                 return await simulation(), fournisseur
             if fournisseur == "claude":
                 return await appeler_claude(system, contenu, outils, effort, schema, **avec_images), fournisseur
+            if fournisseur == "gemini":
+                if not disponible("gemini"):
+                    raise ErreurDefinitive("Gemini : aucune clé d'API configurée")
+                texte = await appeler_modele(
+                    system=system, contenu=contenu, outils=outils, effort=effort, schema=schema, **avec_images
+                )
+                return texte, fournisseur
             if not disponible(fournisseur):
                 raise ErreurDefinitive(f"{FOURNISSEURS[fournisseur]} : aucune clé d'API configurée")
             consigne = system
@@ -168,6 +202,119 @@ async def jouer(
             log.warning("%s sort sur erreur (%s), entrée du remplaçant suivant", FOURNISSEURS[fournisseur], e)
             erreur = e
     raise erreur  # type: ignore[misc]
+
+
+async def appeler_principal(
+    system: str,
+    contenu: str,
+    outils: tuple[str, ...] = (),
+    effort: str | None = None,
+    schema: dict | None = None,
+) -> str:
+    """Appel direct au modèle principal (analyse du site, aperçus, équipe de la semaine)."""
+    if settings().generateur == "gemini":
+        return await appeler_modele(system=system, contenu=contenu, outils=outils, effort=effort, schema=schema)
+    return await appeler_claude(system, contenu, outils, effort, schema)
+
+
+async def appeler_modele(
+    system: str,
+    contenu: str,
+    outils: tuple[str, ...] = (),
+    effort: str | None = None,
+    schema: dict | None = None,
+    images: tuple[bytes, ...] = (),
+) -> str:
+    """Point d'entrée vers Gemini (remplacé par un faux dans les tests)."""
+    return await appeler_gemini(system, contenu, outils, effort, schema, images)
+
+
+async def appeler_gemini(
+    system: str,
+    contenu: str,
+    outils: tuple[str, ...] = (),
+    effort: str | None = None,
+    schema: dict | None = None,
+    images: tuple[bytes, ...] = (),
+) -> str:
+    reglages = settings()
+    if "web_search" in outils and not reglages.recherche_web:
+        outils = tuple(nom for nom in outils if nom != "web_search")
+        system += SANS_RECHERCHE
+        if outils:
+            system += " Tu peux en revanche lire les pages dont l'URL figure dans la demande : fais-le."
+    # Sans demande explicite, le modèle répond souvent de mémoire au lieu de lire la page.
+    urls = [url.rstrip(".,;:!?") for url in re.findall(r"https?://[^\s)\]>\"']+", contenu)] if "web_fetch" in outils else []
+    if urls:
+        contenu += (
+            "\n\nAvant de répondre, lis ces pages avec ton outil de lecture d'URL : " + ", ".join(urls)
+            + ". Base ton analyse sur leur contenu réel et cite ce que tu y as lu."
+        )
+    config = genai_types.GenerateContentConfig(
+        system_instruction=system,
+        max_output_tokens=16000,
+        tools=[OUTILS_GEMINI[nom] for nom in outils] or None,
+    )
+    # Le niveau de réflexion n'existe qu'à partir de Gemini 3 : les modèles 2.x la règlent eux-mêmes.
+    if not reglages.modele_gemini.startswith("gemini-2"):
+        config.thinking_config = genai_types.ThinkingConfig(thinking_level=effort or reglages.effort)
+    if schema:
+        config.response_mime_type = "application/json"
+        config.response_json_schema = schema
+    contenus: str | list = contenu
+    if images:
+        contenus = [*(genai_types.Part.from_bytes(data=i, mime_type="image/jpeg") for i in images), contenu]
+
+    client = genai.Client(
+        api_key=reglages.gemini_api_key or None,
+        http_options=genai_types.HttpOptions(timeout=DELAI_GEMINI_MS),
+    )
+    try:
+        async with client.aio as session:
+            reponse = await session.models.generate_content(
+                model=reglages.modele_gemini, contents=contenus, config=config
+            )
+    except genai_errors.ServerError as e:
+        raise ErreurTemporaire(str(e)) from e
+    except genai_errors.ClientError as e:
+        if e.code in (408, 429):
+            raise ErreurTemporaire(str(e)) from e
+        log.warning("API Gemini (%s) : %s", e.code, e.message)
+        raise ErreurDefinitive(f"Le modèle n'a pas pu traiter cette demande (erreur {e.code}).") from e
+    except httpx.HTTPError as e:
+        raise ErreurTemporaire(str(e)) from e
+
+    # La réflexion est facturée comme de la sortie.
+    usage = getattr(reponse, "usage_metadata", None)
+    noter(Appel(
+        "gemini", getattr(reponse, "model_version", None) or reglages.modele_gemini,
+        getattr(usage, "prompt_token_count", 0) or 0,
+        (getattr(usage, "candidates_token_count", 0) or 0) + (getattr(usage, "thoughts_token_count", 0) or 0),
+    ))
+    candidat = reponse.candidates[0] if reponse.candidates else None
+    texte = (reponse.text or "").strip()
+    if not texte:
+        raison = candidat.finish_reason.name if candidat and candidat.finish_reason else "BLOCAGE"
+        if raison == "BLOCAGE" or raison in ARRETS_REFUS_GEMINI:
+            raise ErreurDefinitive("Le modèle a refusé cette demande.")
+        raise ErreurTemporaire(f"Réponse vide de Gemini ({raison})")
+    return texte + _sources_gemini(candidat)
+
+
+def _sources_gemini(candidat) -> str:
+    """Les pages réellement consultées : les URL écrites par le modèle dans son texte ne sont pas garanties."""
+    metadonnees = candidat.grounding_metadata if candidat else None
+    morceaux = (metadonnees.grounding_chunks if metadonnees else None) or []
+    liens = {m.web.uri: m.web.title or m.web.uri for m in morceaux if m.web and m.web.uri}
+    # Google ne renvoie pas toujours les morceaux ci-dessus : l'état de récupération des URL est plus fiable.
+    pages = candidat.url_context_metadata if candidat else None
+    for page in (pages.url_metadata if pages else None) or []:
+        lue = page.url_retrieval_status == genai_types.UrlRetrievalStatus.URL_RETRIEVAL_STATUS_SUCCESS
+        liens.setdefault(page.retrieved_url, page.retrieved_url if lue else f"{page.retrieved_url} (page non lue)")
+    if not liens:
+        return ""
+    lignes = "\n".join(f"- [{titre}]({uri})" for uri, titre in liens.items())
+    return f"{TITRE_SOURCES}{lignes}"
 
 
 async def appeler_claude(
@@ -396,19 +543,28 @@ async def relire(
         await asyncio.sleep(settings().duree_etape_simulee / 2)
         return brouillon + "\n\n---\n*Relu et validé par l'agent Relecture : ton, clarté et cohérence avec la marque.*"
 
-    return await jouer(
+    texte, fournisseur = await jouer(
         titulaire,
         simulation=simulation,
         system=(
             "Tu es l'agent Relecture d'une agence marketing. Tu vérifies et améliores le livrable d'un autre "
             "agent : exactitude, clarté, ton de la marque, orthographe, appel à l'action. Conserve la structure "
-            "Markdown, les tableaux et les liens des sources. Renvoie uniquement la version finale du livrable."
+            "Markdown, les tableaux et les liens des sources. N'ajoute aucun fait, aucune source et aucune promesse "
+            "de suivi ou de mise à jour. Renvoie uniquement la version finale du livrable."
         ),
         contenu=(
             (f"Profil de la marque :\n{contexte}\n\n" if contexte else "")
             + f"Demande initiale : {demande}\n\nLivrable de l'{AGENTS[cle].nom} :\n\n{brouillon}"
         ),
     )
+    # L'avertissement et les sources ne dépendent pas du modèle : la relecture peut les retirer.
+    debut_sources = brouillon.rfind(TITRE_SOURCES)
+    if debut_sources != -1 and TITRE_SOURCES.strip() not in texte:
+        texte += brouillon[debut_sources:]
+    reglages = settings()
+    sans_recherche = reglages.generateur == "gemini" and not reglages.recherche_web
+    avis = AVIS_SANS_RECHERCHE if sans_recherche and "web_search" in AGENTS[cle].outils else ""
+    return avis + texte, fournisseur
 
 
 # --- Simulation ---------------------------------------------------------------------------------

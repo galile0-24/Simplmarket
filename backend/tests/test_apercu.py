@@ -64,12 +64,12 @@ def test_mode_reel_utilise_claude_puis_se_replie(monkeypatch):
     async def bon(*args, **kwargs):
         return json.dumps(reponse)
 
-    monkeypatch.setattr(apercu, "appeler_claude", bon)
+    monkeypatch.setattr(apercu, "appeler_principal", bon)
     assert asyncio.run(preparer("social", "Post", "## Post Facebook\nBonjour !")).publications[0].plateforme == "facebook"
 
     async def mauvais(*args, **kwargs):
         return "pas du JSON"
 
-    monkeypatch.setattr(apercu, "appeler_claude", mauvais)
+    monkeypatch.setattr(apercu, "appeler_principal", mauvais)
     (post,) = asyncio.run(preparer("social", "Post", "## Post LinkedIn\nBonjour")).publications
     assert post.plateforme == "linkedin"

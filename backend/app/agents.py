@@ -1,6 +1,6 @@
 """Les six agents marketing, sur le modèle de Siesta AI (solutions/marketing).
 
-Chaque agent a une consigne système, des outils serveur Claude (recherche et lecture web)
+Chaque agent a une consigne système, des outils serveur du modèle (recherche et lecture web)
 et un gabarit de sortie utilisé en mode simulé.
 """
 from dataclasses import dataclass, field
@@ -12,7 +12,7 @@ class Agent:
     nom: str
     description: str
     consigne: str
-    # Outils serveur Claude : « web_search » et/ou « web_fetch ».
+    # Outils serveur du modèle : « web_search » et/ou « web_fetch ».
     outils: tuple[str, ...] = ()
     exemples: tuple[str, ...] = ()
     # Mots qui orientent le superviseur en mode simulé.

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from .config import settings
 from .db import JoueurSemaine, Marque, Semaine
 from .consommation import collecte, enregistrer as enregistrer_consommation
-from .generation import ErreurDefinitive, ErreurTemporaire, appeler_claude
+from .generation import ErreurDefinitive, ErreurTemporaire, appeler_principal
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +54,11 @@ class ErreurSemaine(Exception):
 
 def active() -> bool:
     """L'équipe de la semaine demande une clé Claude (recherche web) ; sinon, l'équipe fixe reste en place."""
-    return settings().equipe_semaine and bool(settings().anthropic_api_key)
+    r = settings()
+    # Sans recherche web, l'équipe serait inventée : on garde alors l'équipe fixe.
+    if r.generateur == "gemini":
+        return r.equipe_semaine and bool(r.gemini_api_key) and r.recherche_web
+    return r.equipe_semaine and bool(r.anthropic_api_key)
 
 
 def periode(aujourdhui: date) -> tuple[date, date]:
@@ -144,7 +148,7 @@ async def importer(sessions: async_sessionmaker, forcer: bool = False, aujourdhu
         appels: list = []
         try:
             with collecte() as appels:
-                texte = await appeler_claude(CONSIGNE, _demande(debut, fin), outils=("web_search", "web_fetch"))
+                texte = await appeler_principal(CONSIGNE, _demande(debut, fin), outils=("web_search", "web_fetch"))
             equipe = _lire(texte)
             places = _placer(equipe["joueurs"])
             coach = equipe["entraineur"]

@@ -1,0 +1,50 @@
+# nginx : fichiers statiques, et relais de /api/* vers le Service « api ».
+# 2 réplicas : le site reste en ligne pendant un redémarrage ou une mise à jour.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: frontend }
+  template:
+    metadata:
+      labels: { app: frontend, tier: front }
+    spec:
+      {{- include "simplmarket.repartition" "frontend" | nindent 6 }}
+      {{- include "simplmarket.pod" 101 | nindent 6 }}
+      containers:
+        - name: frontend
+          image: {{ .Values.registre }}/simplmarket-frontend:{{ .Values.version }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          {{- include "simplmarket.conteneur" . | nindent 10 }}
+          resources:
+            requests: { cpu: 10m, memory: 24Mi }
+            limits: { cpu: 250m, memory: 128Mi }
+          # nginx écrit sa configuration et ses fichiers temporaires au démarrage.
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: conf, mountPath: /etc/nginx/conf.d }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: conf, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+spec:
+  selector: { app: frontend }
+  ports:
+    - { name: http, port: 80, targetPort: http }

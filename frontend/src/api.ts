@@ -410,7 +410,7 @@ export interface Detection {
 
 export interface Info {
   pod: string;
-  generateur: "simule" | "claude";
+  generateur: "simule" | "claude" | "gemini";
   modele: string;
 }
 

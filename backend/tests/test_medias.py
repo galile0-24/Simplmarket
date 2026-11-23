@@ -96,12 +96,12 @@ def test_deepseek_previent_qu_il_ne_voit_pas_les_images(monkeypatch):
 
     monkeypatch.setattr("app.generation.httpx.AsyncClient", Client)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
-    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
     settings.cache_clear()
     try:
         asyncio.run(appeler_compatible("deepseek", "s", "demande", images=(b"i",)))
         assert isinstance(corps["messages"][1]["content"], str) and "images" in corps["messages"][1]["content"]
-        asyncio.run(appeler_compatible("gemini", "s", "demande", images=(b"i",)))
+        asyncio.run(appeler_compatible("openai", "s", "demande", images=(b"i",)))
         assert corps["messages"][1]["content"][0]["type"] == "image_url"
     finally:
         settings.cache_clear()

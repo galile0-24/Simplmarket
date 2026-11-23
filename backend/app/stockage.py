@@ -1,7 +1,9 @@
-"""Où vivent les fichiers des clients. Aujourd'hui sur le disque ; demain dans un stockage cloud.
+"""Fichiers de l'application : images et logos des clients, archives des livrables approuvés.
 
-Pour passer au cloud : écrire une classe avec les mêmes trois méthodes (ecrire, lire, supprimer), l'ajouter à
-`stockage()` et changer la variable STOCKAGE. Le reste de l'application ne connaît que la clé du fichier.
+Images et logos : sur le disque aujourd'hui. Pour passer au cloud, écrire une classe avec les mêmes trois méthodes
+(ecrire, lire, supprimer) et l'ajouter à `stockage()` ; le reste de l'application ne connaît que la clé du fichier.
+
+Archives : Blob Storage, avec l'identité managée du pod (Workload Identity), sans clé ni chaîne de connexion.
 """
 import asyncio
 import os
@@ -9,6 +11,10 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
+
+from azure.identity.aio import DefaultAzureCredential
+from azure.storage.blob import ContentSettings
+from azure.storage.blob.aio import BlobServiceClient
 
 from .config import settings
 
@@ -53,3 +59,20 @@ class StockageLocal:
 @lru_cache
 def stockage() -> Stockage:
     return StockageLocal(settings().dossier_medias)
+
+
+async def archiver(nom: str, contenu: str) -> bool:
+    """Dépose le livrable dans le conteneur. Renvoie False si l'archivage n'est pas configuré."""
+    reglages = settings()
+    if not reglages.stockage_url:
+        return False
+    async with (
+        DefaultAzureCredential() as identite,
+        BlobServiceClient(reglages.stockage_url, credential=identite) as client,
+    ):
+        await client.get_blob_client(reglages.conteneur_livrables, nom).upload_blob(
+            contenu.encode(),
+            overwrite=True,
+            content_settings=ContentSettings(content_type="text/markdown; charset=utf-8"),
+        )
+    return True
