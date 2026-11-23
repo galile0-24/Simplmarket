@@ -8,6 +8,7 @@ import asyncio
 import io
 import logging
 import secrets
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -30,6 +31,10 @@ MARGE_PARTAGE = timedelta(days=1)
 PREFIXE = "media:"
 
 
+# Décoder une très grande photo prend beaucoup de mémoire : une seule à la fois par processus.
+_DECODAGE = threading.BoundedSemaphore(1)
+
+
 class ImageRefusee(Exception):
     """Message lisible par le client."""
 
@@ -39,7 +44,7 @@ def preparer(octets: bytes) -> tuple[bytes, int, int]:
     if len(octets) > TAILLE_MAX:
         raise ImageRefusee("Image trop lourde : 10 Mo au maximum.")
     try:
-        with Image.open(io.BytesIO(octets), formats=("JPEG", "PNG", "WEBP")) as source:
+        with _DECODAGE, Image.open(io.BytesIO(octets), formats=("JPEG", "PNG", "WEBP")) as source:
             if source.width * source.height > PIXELS_MAX:
                 raise ImageRefusee("Image trop grande : 40 millions de pixels au maximum.")
             image = ImageOps.exif_transpose(source)

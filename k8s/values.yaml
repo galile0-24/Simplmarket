@@ -26,8 +26,9 @@ config:
   RECHERCHE_WEB: "false"
   # Tâches traitées en même temps par un worker : c'est aussi la cible de KEDA par worker.
   JOBS_PAR_WORKER: "5"
-  # Archives des livrables approuvés (Blob Storage).
+  # Archives des livrables approuvés, images et logos des clients (Blob Storage).
   STOCKAGE_URL: ""
+  CONTENEUR_MEDIAS: medias
   # Télémétrie vers Application Insights. Les sondes de Kubernetes n'y sont pas envoyées.
   APPLICATIONINSIGHTS_CONNECTION_STRING: ""
   OTEL_PYTHON_FASTAPI_EXCLUDED_URLS: "health,ready"

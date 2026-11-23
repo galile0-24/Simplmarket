@@ -29,7 +29,7 @@ from .generation import (
     FOURNISSEURS, ErreurDefinitive, ErreurTemporaire, disponible, extraire_plan_ads, modele_de, proposer_reponse,
 )
 from .semaine import active as semaine_active
-from .stockage import archiver, stockage
+from .stockage import archiver, fermer_stockage, stockage
 from .apercu import AGENTS_PUBLIES, Apercu, preparer
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .detection import MISSIONS_GENERIQUES, Detection, appliquer, detecter, normaliser
@@ -74,6 +74,7 @@ async def cycle_de_vie(app: FastAPI):
     mesure = asyncio.create_task(mesurer_file(app.state.sessions))
     yield
     mesure.cancel()
+    await fermer_stockage()
     await app.state.file.aclose()
     await moteur.dispose()
 
@@ -1353,6 +1354,9 @@ async def envoyer_media(request: Request, nom: str = Query("image", max_length=2
         return await medias.enregistrer(session, bytes(octets), nom)
     except medias.ImageRefusee as e:
         raise HTTPException(422, str(e)) from e
+    except OSError as e:
+        log.warning("Image non enregistrée : %s", e)
+        raise HTTPException(503, "L'image n'a pas pu être enregistrée. Réessayez dans un instant.") from e
 
 
 def _reponse_image(octets: bytes, cache: str) -> Response:

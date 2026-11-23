@@ -30,7 +30,7 @@ from . import boite, facturation, identite, medias
 from .detection import normaliser
 from .google import donnees_seo
 from .semaine import active, importer, periode
-from .stockage import stockage
+from .stockage import fermer_stockage, stockage
 
 log = logging.getLogger(__name__)
 
@@ -159,7 +159,12 @@ async def importer_identite(ctx: dict, espace: str) -> None:
         ancienne, cle = marque.logo_cle, None
         if resultat.logo:
             cle = f"{espace}/logo-{hashlib.sha256(resultat.logo).hexdigest()[:16]}.png"
-            await stockage().ecrire(cle, resultat.logo)
+            try:
+                await stockage().ecrire(cle, resultat.logo)
+            except OSError:
+                # La couleur reste valable ; le logo sera repris à la prochaine analyse du site.
+                log.warning("Logo de %s non enregistré", espace)
+                cle = ancienne
         marque.logo_cle, marque.couleur, marque.identite_site = cle, resultat.couleur, site
         await session.commit()
         if ancienne and ancienne != cle:
@@ -244,6 +249,7 @@ async def demarrage(ctx: dict) -> None:
 
 
 async def arret(ctx: dict) -> None:
+    await fermer_stockage()
     await ctx["moteur"].dispose()
 
 

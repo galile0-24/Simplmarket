@@ -4,3 +4,5 @@ metadata:
   name: simplmarket-config
 data:
   {{- toYaml .Values.config | nindent 2 }}
+  # Adresse où Facebook, Instagram et TikTok viennent lire les images à publier.
+  URL_PUBLIQUE: {{ printf "https://%s" .Values.domaine | quote }}

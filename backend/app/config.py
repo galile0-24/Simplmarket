@@ -132,6 +132,8 @@ class Settings(BaseSettings):
     # L'accès se fait par l'identité managée du pod : aucune clé n'est configurée.
     stockage_url: str = ""
     conteneur_livrables: str = "livrables"
+    # Images et logos des clients, dans le même compte : ils ne suivent pas le cycle de vie des archives.
+    conteneur_medias: str = "medias"
 
 
 @lru_cache
