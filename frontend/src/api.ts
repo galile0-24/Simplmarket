@@ -173,6 +173,24 @@ export interface PublicationReseau {
   erreur: string | null;
 }
 
+export type StatutHistorique = "programmee" | "publiee" | "echec" | "annulee";
+
+export interface PageHistorique {
+  elements: PublicationReseau[];
+  compteurs: Record<StatutHistorique, number>;
+  suite: boolean;
+}
+
+export interface MediaClient {
+  id: string;
+  job_id: string | null;
+  nom: string;
+  largeur: number;
+  hauteur: number;
+}
+
+export const urlMedia = (id: string) => `/api/medias/${id}/fichier`;
+
 export type StatutBoite = "a_traiter" | "traite" | "ignore";
 
 export interface ElementBoite {
@@ -603,10 +621,24 @@ export const api = {
   choisirCompteReseau: (plateforme: string, choix: { page_id?: string; organisation?: string; compte_pub?: string }) =>
     requete<CompteReseau[]>(`/reseaux/${plateforme}/compte`, { method: "PUT", body: JSON.stringify(choix) }),
   deconnecterReseau: (plateforme: string) => requete<void>(`/reseaux/${plateforme}`, { method: "DELETE" }),
-  publier: (jobId: string, reseaux: Reseau[], quand: string | null, image_url: string | null) =>
+  envoyerMedia: (fichier: File) =>
+    requete<MediaClient>(`/medias?nom=${encodeURIComponent(fichier.name.slice(0, 200))}`, {
+      method: "POST",
+      headers: { "Content-Type": fichier.type || "application/octet-stream" },
+      body: fichier,
+    }),
+  retirerMedia: (id: string) => requete<void>(`/medias/${id}`, { method: "DELETE" }),
+  mediasDuJob: (jobId: string) => requete<MediaClient[]>(`/jobs/${jobId}/medias`),
+  historiquePublications: (statut: StatutHistorique | null, plateforme: Reseau | null, page: number) => {
+    const params = new URLSearchParams({ page: String(page) });
+    if (statut) params.set("statut", statut);
+    if (plateforme) params.set("plateforme", plateforme);
+    return requete<PageHistorique>(`/publications/historique?${params}`);
+  },
+  publier: (jobId: string, reseaux: Reseau[], quand: string | null, image_url: string | null, media_id: string | null = null) =>
     requete<PublicationReseau[]>(`/jobs/${jobId}/publier`, {
       method: "POST",
-      body: JSON.stringify({ reseaux, quand, image_url }),
+      body: JSON.stringify({ reseaux, quand, image_url, media_id }),
     }),
   publications: (jobId?: string) => requete<PublicationReseau[]>(`/publications${jobId ? `?job_id=${jobId}` : ""}`),
   annulerPublication: (id: string) => requete<PublicationReseau>(`/publications/${id}`, { method: "DELETE" }),
@@ -640,8 +672,8 @@ export const api = {
   conversations: () => requete<Conversation[]>("/conversations"),
   conversation: (id: string) => requete<Job[]>(`/conversations/${id}`),
   supprimerConversation: (id: string) => requete<void>(`/conversations/${id}`, { method: "DELETE" }),
-  creer: (demande: string, agent: ChoixAgent, conversation_id: string | null) =>
-    requete<Job>("/jobs", { method: "POST", body: JSON.stringify({ demande, agent, conversation_id }) }),
+  creer: (demande: string, agent: ChoixAgent, conversation_id: string | null, media_ids: string[] = []) =>
+    requete<Job>("/jobs", { method: "POST", body: JSON.stringify({ demande, agent, conversation_id, media_ids }) }),
   apercu: (id: string) => requete<{ publications: Publication[] }>(`/jobs/${id}/apercu`),
   approuver: (id: string) => requete<Job>(`/jobs/${id}/approuver`, { method: "POST" }),
   lot: (nombre: number) => requete<Job[]>("/jobs/lot", { method: "POST", body: JSON.stringify({ nombre }) }),

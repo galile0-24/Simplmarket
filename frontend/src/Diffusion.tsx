@@ -3,7 +3,7 @@
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type CompteReseau, type Job, type PublicationReseau, type Reseau } from "./api";
+import { api, urlMedia, type CompteReseau, type Job, type PublicationReseau, type Reseau } from "./api";
 import { boutonPrincipal, boutonSecondaire } from "./ui";
 
 const NOMS: Record<Reseau, string> = { facebook: "Facebook", instagram: "Instagram", linkedin: "LinkedIn", tiktok: "TikTok" };
@@ -43,10 +43,15 @@ export function PanneauPublier({ job }: { job: Job }) {
   const [programmer, setProgrammer] = useState(false);
   const [quand, setQuand] = useState("");
   const [image, setImage] = useState("");
+  const [mediaChoisi, setMediaChoisi] = useState<string | null>(null);
   const [erreur, setErreur] = useState("");
+  const medias = useQuery({ queryKey: ["medias", job.id], queryFn: () => api.mediasDuJob(job.id), staleTime: Infinity });
+  const jointes = medias.data ?? [];
+  // Par défaut, la première image jointe à la mission.
+  const mediaId = mediaChoisi === "aucune" ? null : (mediaChoisi ?? jointes[0]?.id ?? null);
   const publier = useMutation({
     mutationFn: () =>
-      api.publier(job.id, choisis, programmer ? new Date(quand).toISOString() : null, image.trim() || null),
+      api.publier(job.id, choisis, programmer ? new Date(quand).toISOString() : null, mediaId ? null : image.trim() || null, mediaId),
     onSuccess: () => {
       setChoisis([]);
       client.invalidateQueries({ queryKey: ["publications"] });
@@ -54,10 +59,11 @@ export function PanneauPublier({ job }: { job: Job }) {
   });
   const envoyer = () => {
     if (!choisis.length) return setErreur("Choisissez au moins un réseau.");
-    if (choisis.includes("instagram") && !/^https?:\/\/.+/.test(image.trim()))
-      return setErreur("Instagram demande une photo : collez l'adresse d'une image en ligne.");
-    if (choisis.includes("tiktok") && !/^https?:\/\/.+/.test(image.trim()))
-      return setErreur("TikTok demande une vidéo ou une photo : collez l'adresse d'un fichier en ligne.");
+    const aUneImage = !!mediaId || /^https?:\/\/.+/.test(image.trim());
+    if (choisis.includes("instagram") && !aUneImage)
+      return setErreur("Instagram demande une photo : choisissez une image ou collez son adresse.");
+    if (choisis.includes("tiktok") && !aUneImage)
+      return setErreur("TikTok demande une vidéo ou une photo : choisissez une image ou collez son adresse.");
     if (programmer && (!quand || new Date(quand) <= new Date())) return setErreur("Choisissez une date à venir.");
     setErreur("");
     publier.mutate();
@@ -98,7 +104,37 @@ export function PanneauPublier({ job }: { job: Job }) {
               </label>
             ))}
           </fieldset>
-          {(choisis.includes("instagram") || choisis.includes("tiktok")) && (
+          {!!jointes.length && (
+            <fieldset className="space-y-1.5 text-[13px]">
+              <legend className="text-doux">Image à publier</legend>
+              <div className="flex flex-wrap items-center gap-2">
+                {jointes.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMediaChoisi(m.id)}
+                    aria-pressed={mediaId === m.id}
+                    aria-label={`Publier ${m.nom}`}
+                    className={`rounded-xl p-0.5 ring-2 ${mediaId === m.id ? "ring-accent" : "ring-transparent hover:ring-bordure-forte"}`}
+                  >
+                    <img src={urlMedia(m.id)} alt={m.nom} className="h-14 w-14 rounded-lg object-cover" />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setMediaChoisi("aucune")}
+                  aria-pressed={!mediaId}
+                  className={`h-8 rounded-full border px-3 ${!mediaId ? "border-accent text-accent" : "border-bordure text-doux"}`}
+                >
+                  Sans ces images
+                </button>
+              </div>
+              {!!mediaId && choisis.includes("linkedin") && (
+                <p className="text-doux">LinkedIn recevra le texte seul pour l'instant.</p>
+              )}
+            </fieldset>
+          )}
+          {!mediaId && (choisis.includes("instagram") || choisis.includes("tiktok")) && (
             <label className="block space-y-1 text-[13px]">
               <span className="text-doux">
                 {choisis.includes("tiktok")

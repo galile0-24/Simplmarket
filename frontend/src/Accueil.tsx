@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, estActif, type ChoixAgent, type CleRole, type Job } from "./api";
 import { Benchmarks, ChoixApi, Stats, estBanc, useFournisseur, useNotes, useNotesTaches } from "./Avance";
 import Conversation from "./Conversation";
+import { BoutonPlus, Vignettes, useImagesJointes } from "./PiecesJointes";
 import { niveau, type Notes } from "./notes";
 import {
   AGENTS,
@@ -124,10 +125,12 @@ function NouvelleDemande({ onConfiee }: { onConfiee: (r: Role) => void }) {
   const [texte, setTexte] = useState("");
   const [agent, setAgent] = useState<ChoixAgent>("auto");
   const [erreur, setErreur] = useState("");
+  const images = useImagesJointes();
   const confier = useMutation({
-    mutationFn: () => api.creer(texte.trim(), agent, null),
+    mutationFn: () => api.creer(texte.trim(), agent, null, images.ids),
     onSuccess: (job) => {
       setTexte("");
+      images.vider();
       setAgent("auto");
       client.invalidateQueries({ queryKey: ["jobs"] });
       client.invalidateQueries({ queryKey: ["activite"] });
@@ -136,6 +139,7 @@ function NouvelleDemande({ onConfiee }: { onConfiee: (r: Role) => void }) {
   });
   const envoyer = () => {
     if (texte.trim().length < 3) return setErreur("Décrivez votre besoin en quelques mots.");
+    if (images.enCours) return setErreur("Patientez, vos images finissent d'arriver.");
     setErreur("");
     confier.mutate();
   };
@@ -149,6 +153,7 @@ function NouvelleDemande({ onConfiee }: { onConfiee: (r: Role) => void }) {
         }}
         className="rounded-[28px] bg-fond-doux px-5 pt-4 pb-3 transition-shadow focus-within:bg-fond focus-within:shadow-[0_2px_12px_rgba(60,64,67,0.18)]"
       >
+        <div className="mb-3 empty:hidden"><Vignettes images={images} /></div>
         <textarea
           id="besoin"
           rows={2}
@@ -168,7 +173,8 @@ function NouvelleDemande({ onConfiee }: { onConfiee: (r: Role) => void }) {
           placeholder="Décrivez votre besoin, par exemple : faire venir plus de clients le midi en semaine"
           className="block max-h-60 min-h-14 w-full resize-none bg-transparent text-base outline-none placeholder:text-doux"
         />
-        <div className="mt-2 flex items-center gap-2">
+        <div className="mt-2 flex items-center gap-1">
+          <BoutonPlus images={images} />
           <label className="min-w-0">
             <span className="sr-only">Qui s'en occupe ?</span>
             <select
@@ -426,11 +432,13 @@ function NouvelleMission({ role }: { role: Role }) {
   const j = useJoueurs()[role];
   const [texte, setTexte] = useState("");
   const [confiee, setConfiee] = useState(false);
+  const images = useImagesJointes();
   const agent: ChoixAgent | null = estBanc(role) || role === "relecture" ? null : role;
   const confier = useMutation({
-    mutationFn: () => api.creer(texte.trim(), agent!, null),
+    mutationFn: () => api.creer(texte.trim(), agent!, null, images.ids),
     onSuccess: () => {
       setTexte("");
+      images.vider();
       setConfiee(true);
       client.invalidateQueries({ queryKey: ["activite"] });
       client.invalidateQueries({ queryKey: ["jobs"] });
@@ -493,13 +501,17 @@ function NouvelleMission({ role }: { role: Role }) {
           placeholder="Décrivez la mission en une ou deux phrases"
           className="block w-full resize-none rounded-lg border border-bordure bg-fond-doux px-3 py-2 text-sm outline-none focus:border-bordure-forte"
         />
-        <button
-          onClick={() => texte.trim().length >= 3 && confier.mutate()}
-          disabled={confier.isPending}
-          className={`${boutonPrincipal} w-full`}
-        >
-          {confier.isPending ? "Envoi…" : `Confier à ${j.nom}`}
-        </button>
+        <Vignettes images={images} />
+        <div className="flex items-center gap-2">
+          <BoutonPlus images={images} className="h-10 w-10 border border-bordure" />
+          <button
+            onClick={() => texte.trim().length >= 3 && confier.mutate()}
+            disabled={confier.isPending || images.enCours}
+            className={`${boutonPrincipal} min-w-0 flex-1`}
+          >
+            {confier.isPending ? "Envoi…" : `Confier à ${j.nom}`}
+          </button>
+        </div>
         {texte.trim().length > 0 && texte.trim().length < 3 && (
           <p className="text-[13px] text-erreur">Décrivez la mission en quelques mots.</p>
         )}

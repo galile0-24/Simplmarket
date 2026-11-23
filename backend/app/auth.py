@@ -61,7 +61,8 @@ def _empreinte(jeton: str) -> str:
 
 
 def publique(chemin: str) -> bool:
-    return chemin in PUBLIQUES or (chemin.startswith("/reseaux/") and chemin.endswith("/retour"))
+    return chemin in PUBLIQUES or (chemin.startswith("/reseaux/") and chemin.endswith("/retour")) \
+        or chemin.startswith("/medias/public/")
 
 
 async def exiger_connexion(request: Request) -> uuid.UUID | None:

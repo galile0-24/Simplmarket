@@ -7,6 +7,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type PosteConsommation, type Reseau, type TableauDeBord as Donnees } from "./api";
 import Frise from "./Frise";
+import Historique from "./Historique";
 import { METIERS, useJoueurs, type Role } from "./ui";
 
 const PERIODES = [7, 30, 90];
@@ -36,8 +37,14 @@ function dureeLisible(s: number | null) {
 }
 
 export default function TableauDeBord() {
+  const [vue, setVue] = useState<"apercu" | "historique">("apercu");
   const [jours, setJours] = useState(30);
-  const tdb = useQuery({ queryKey: ["tableau-de-bord", jours], queryFn: () => api.tableauDeBord(jours), refetchInterval: 15000 });
+  const tdb = useQuery({
+    queryKey: ["tableau-de-bord", jours],
+    queryFn: () => api.tableauDeBord(jours),
+    refetchInterval: 15000,
+    enabled: vue === "apercu",
+  });
   const d = tdb.data;
 
   return (
@@ -48,7 +55,7 @@ export default function TableauDeBord() {
             <h1 className="text-3xl font-semibold tracking-tighter">Tableau de bord</h1>
             <p className="mt-1 text-sm text-doux">Ce que l'équipe a fait pour vous, et ce que ça a consommé.</p>
           </div>
-          <div role="group" aria-label="Période" className="inline-flex rounded-lg border border-bordure bg-fond p-0.5">
+          {vue === "apercu" && <div role="group" aria-label="Période" className="inline-flex rounded-lg border border-bordure bg-fond p-0.5">
             {PERIODES.map((p) => (
               <button
                 key={p}
@@ -59,21 +66,48 @@ export default function TableauDeBord() {
                 {p} jours
               </button>
             ))}
-          </div>
+          </div>}
         </div>
 
-        {tdb.error && (
-          <p className="text-sm text-erreur">Le tableau de bord n'a pas pu être chargé. Réessayez dans un instant.</p>
-        )}
-        {!d ? (
-          !tdb.error && <p className="text-sm text-doux">Chargement…</p>
+        <div role="tablist" aria-label="Vues du tableau de bord" className="flex gap-5 border-b border-bordure text-sm">
+          {(
+            [
+              ["apercu", "Vue d'ensemble"],
+              ["historique", "Historique des publications"],
+            ] as const
+          ).map(([cle, libelle]) => (
+            <button
+              key={cle}
+              role="tab"
+              aria-selected={vue === cle}
+              onClick={() => setVue(cle)}
+              className={`-mb-px border-b-2 pb-2.5 transition-colors ${
+                vue === cle ? "border-accent font-medium text-texte" : "border-transparent text-doux hover:text-texte"
+              }`}
+            >
+              {libelle}
+            </button>
+          ))}
+        </div>
+
+        {vue === "historique" ? (
+          <div className="entree-page"><Historique /></div>
         ) : (
-          <>
-            <Missions d={d} />
-            <Reseaux />
-            <Consommation d={d} />
-            <Frise jours={jours} />
-          </>
+          <div className="entree-page space-y-8">
+            {tdb.error && (
+              <p className="text-sm text-erreur">Le tableau de bord n'a pas pu être chargé. Réessayez dans un instant.</p>
+            )}
+            {!d ? (
+              !tdb.error && <p className="text-sm text-doux">Chargement…</p>
+            ) : (
+              <>
+                <Missions d={d} />
+                <Reseaux />
+                <Consommation d={d} />
+                <Frise jours={jours} />
+              </>
+            )}
+          </div>
         )}
       </div>
     </div>

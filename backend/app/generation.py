@@ -4,6 +4,8 @@ Claude est titulaire. DeepSeek, Gemini et GPT sont les remplaçants : on peut le
 et ils entrent automatiquement si le titulaire échoue.
 """
 import asyncio
+import base64
+import contextvars
 import json
 import logging
 import re
@@ -44,6 +46,13 @@ class ErreurTemporaire(Exception):
 
 log = logging.getLogger(__name__)
 
+# Images jointes à la mission en cours (JPEG), posées par le worker : seul l'expert du poste les reçoit.
+IMAGES: contextvars.ContextVar[tuple[bytes, ...]] = contextvars.ContextVar("images", default=())
+
+
+def _base64(image: bytes) -> str:
+    return base64.b64encode(image).decode()
+
 
 def simule() -> bool:
     return settings().generateur == "simule"
@@ -72,7 +81,9 @@ def modele_de(fournisseur: str) -> str:
     return reglages.modele if fournisseur == "claude" else getattr(reglages, COMPATIBLES[fournisseur][2])
 
 
-async def appeler_compatible(fournisseur: str, system: str, contenu: str, schema: dict | None = None) -> str:
+async def appeler_compatible(
+    fournisseur: str, system: str, contenu: str, schema: dict | None = None, images: tuple[bytes, ...] = ()
+) -> str:
     """Appel à un remplaçant par l'API Chat Completions. Pas d'outils serveur : pas de recherche web."""
     adresse, reglage_cle, _ = COMPATIBLES[fournisseur]
     nom = FOURNISSEURS[fournisseur]
@@ -81,6 +92,15 @@ async def appeler_compatible(fournisseur: str, system: str, contenu: str, schema
             "\n\nRéponds uniquement avec un objet JSON conforme à ce schéma, sans texte autour : "
             + json.dumps(schema, ensure_ascii=False)
         )
+    message: str | list = contenu
+    if images and fournisseur == "deepseek":
+        # DeepSeek ne lit pas les images : il travaille sans, et le dit.
+        message = contenu + "\n\nLe client a joint des images que tu ne peux pas voir : signale-le dans ta réponse."
+    elif images:
+        message = [
+            *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_base64(i)}"}} for i in images),
+            {"type": "text", "text": contenu},
+        ]
     try:
         async with httpx.AsyncClient(timeout=300) as client:
             reponse = await client.post(
@@ -88,7 +108,7 @@ async def appeler_compatible(fournisseur: str, system: str, contenu: str, schema
                 headers={"Authorization": f"Bearer {getattr(settings(), reglage_cle)}"},
                 json={
                     "model": modele_de(fournisseur),
-                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": contenu}],
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": message}],
                 },
             )
     except httpx.HTTPError as e:
@@ -116,6 +136,7 @@ async def jouer(
     outils: tuple[str, ...] = (),
     effort: str | None = None,
     schema: dict | None = None,
+    images: tuple[bytes, ...] = (),
 ) -> tuple[str, str]:
     """Fait jouer le titulaire du poste ; s'il échoue, les remplaçants disponibles entrent un par un.
 
@@ -130,18 +151,19 @@ async def jouer(
     erreur: Exception | None = None
     for fournisseur in ordre:
         try:
+            avec_images = {"images": images} if images else {}
             if simule():
                 if fournisseur == settings().panne_simulee:
                     raise ErreurTemporaire(f"{FOURNISSEURS[fournisseur]} : panne simulée")
                 return await simulation(), fournisseur
             if fournisseur == "claude":
-                return await appeler_claude(system, contenu, outils, effort, schema), fournisseur
+                return await appeler_claude(system, contenu, outils, effort, schema, **avec_images), fournisseur
             if not disponible(fournisseur):
                 raise ErreurDefinitive(f"{FOURNISSEURS[fournisseur]} : aucune clé d'API configurée")
             consigne = system
             if outils:
                 consigne += " Tu n'as pas accès au web : signale clairement les informations à vérifier."
-            return await appeler_compatible(fournisseur, consigne, contenu, schema), fournisseur
+            return await appeler_compatible(fournisseur, consigne, contenu, schema, **avec_images), fournisseur
         except (ErreurTemporaire, ErreurDefinitive) as e:
             log.warning("%s sort sur erreur (%s), entrée du remplaçant suivant", FOURNISSEURS[fournisseur], e)
             erreur = e
@@ -154,6 +176,7 @@ async def appeler_claude(
     outils: tuple[str, ...] = (),
     effort: str | None = None,
     schema: dict | None = None,
+    images: tuple[bytes, ...] = (),
 ) -> str:
     reglages = settings()
     client = anthropic.AsyncAnthropic(api_key=reglages.anthropic_api_key or None)
@@ -167,7 +190,14 @@ async def appeler_claude(
     if schema:
         config_sortie["format"] = {"type": "json_schema", "schema": schema}
 
-    messages: list = [{"role": "user", "content": contenu}]
+    corps: str | list = contenu
+    if images:
+        corps = [
+            *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _base64(i)}}
+              for i in images),
+            {"type": "text", "text": contenu},
+        ]
+    messages: list = [{"role": "user", "content": corps}]
     try:
         for _ in range(MAX_REPRISES_PAUSE + 1):
             reponse = await client.beta.messages.create(
@@ -281,10 +311,13 @@ async def executer_agent(
     « donnees » : mesures réelles collectées avant l'appel (PageSpeed, Search Console…), à exploiter en priorité.
     """
     agent = AGENTS[cle]
+    images = IMAGES.get()
 
     async def simulation() -> str:
         await asyncio.sleep(settings().duree_etape_simulee)
         livrable = _simuler_agent(cle, demande, contexte)
+        if images:
+            livrable = f"*{len(images)} image(s) jointe(s) reçue(s) par l'expert.*\n\n{livrable}"
         return f"## Données mesurées\n\n{donnees}\n\n{livrable}" if donnees else livrable
 
     contenu = _consigne_agent(demande, contexte, historique)
@@ -293,7 +326,11 @@ async def executer_agent(
             "Données mesurées par les outils Google (réelles et à jour) : appuie ton livrable dessus en priorité "
             f"et cite les chiffres.\n\n{donnees}\n\n{contenu}"
         )
-    return await jouer(titulaire, simulation=simulation, system=agent.consigne, contenu=contenu, outils=agent.outils)
+    if images:
+        contenu = f"Le client a joint {len(images)} image(s) à sa demande : appuie ton livrable sur ce qu'elles montrent.\n\n{contenu}"
+    return await jouer(
+        titulaire, simulation=simulation, system=agent.consigne, contenu=contenu, outils=agent.outils, images=images
+    )
 
 
 SCHEMA_PLAN_ADS = {

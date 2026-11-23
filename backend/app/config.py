@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     google_redirect_uri: str = "http://localhost:8080/api/google/retour"
     # Adresse de l'interface, où l'on revient après la connexion Google.
     url_interface: str = "http://localhost:8080"
+    # Images des clients : dossier local (en attendant un stockage cloud) et place maximale par client.
+    dossier_medias: str = "/donnees/medias"
+    medias_quota_mo: int = 500
+    # Adresse HTTPS par laquelle Facebook, Instagram et TikTok viennent lire les images. Vide : pas de publication d'image envoyée.
+    url_publique: str = ""
     # Google Ads : jeton développeur (centre API du compte administrateur) et compte où créer les campagnes.
     google_ads_developer_token: str = ""
     google_ads_customer_id: str = ""

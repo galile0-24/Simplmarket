@@ -342,6 +342,26 @@ class Publication(Locataire, Base):
     cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class Media(Locataire, Base):
+    """Une image envoyée par le client. Le fichier est dans le stockage ; ici, sa fiche."""
+
+    __tablename__ = "medias"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # Mission à laquelle l'image est jointe (vide tant que la demande n'est pas envoyée).
+    job_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    nom: Mapped[str] = mapped_column(String(200))
+    taille: Mapped[int] = mapped_column()
+    largeur: Mapped[int] = mapped_column()
+    hauteur: Mapped[int] = mapped_column()
+    cle: Mapped[str] = mapped_column(Text)
+    # Adresse impossible à deviner, valable seulement jusqu'à partage_jusquau.
+    jeton: Mapped[str] = mapped_column(String(64), unique=True)
+    partage_jusquau: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cree_le: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class MessageEntrant(Locataire, Base):
     """Un commentaire ou un message privé reçu sur un réseau social, gardé jusqu'à ce que le client l'ait traité.
 

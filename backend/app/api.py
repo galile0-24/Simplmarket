@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from prometheus_client import Counter, make_asgi_app
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import case, delete, func, select, text
 
 from .agents import AGENTS
 from .config import settings
@@ -25,13 +25,14 @@ from .generation import (
     FOURNISSEURS, ErreurDefinitive, ErreurTemporaire, disponible, extraire_plan_ads, modele_de, proposer_reponse,
 )
 from .semaine import active as semaine_active
+from .stockage import stockage
 from .apercu import AGENTS_PUBLIES, Apercu, preparer
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .detection import MISSIONS_GENERIQUES, Detection, appliquer, detecter, normaliser
 from .themes import CATALOGUE, CLES_INTERNES, SECTEURS_SENSIBLES, THEME_PAR_DEFAUT, Theme
-from . import audit, auth, boite, credits, diffusion, facturation, google, reseaux
+from . import audit, auth, boite, credits, diffusion, facturation, google, medias, reseaux
 from .auth import exiger_connexion
-from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Publication, JoueurSemaine, Marque, Objectif, Semaine, cle_espace, creer_moteur, creer_sessions, initialiser
+from .db import Affectation, Benchmark, CampagneAds, ConnexionGoogle, ConnexionReseau, Consommation, Credit, Recharge, AlerteBudget, Facture, PRESENTATION, Job, Media, Publication, JoueurSemaine, Marque, Objectif, Semaine, cle_espace, creer_moteur, creer_sessions, initialiser
 
 POD = socket.gethostname()
 JOBS_CREES = Counter("jobs_crees_total", "Tâches confiées aux agents", ["agent"])
@@ -70,6 +71,8 @@ class DemandeJob(BaseModel):
     agent: ChoixAgent = "auto"
     # Absent : nouvelle conversation.
     conversation_id: uuid.UUID | None = None
+    # Images déjà envoyées (POST /medias) à joindre à cette demande.
+    media_ids: list[uuid.UUID] = Field(default_factory=list, max_length=medias.MAX_PAR_DEMANDE)
 
 
 class DemandeLot(BaseModel):
@@ -240,8 +243,15 @@ def _sortie_marque(marque: Marque) -> MarqueSortie:
 
 
 async def _creer(
-    request: Request, session, demande: str, agent: str, conversation_id: uuid.UUID | None, origine: str = "chat"
+    request: Request, session, demande: str, agent: str, conversation_id: uuid.UUID | None, origine: str = "chat",
+    media_ids: list[uuid.UUID] | None = None,
 ) -> Job:
+    jointes: list[Media] = []
+    if media_ids:
+        ids = set(media_ids)
+        jointes = list((await session.scalars(select(Media).where(Media.id.in_(ids), Media.job_id.is_(None)))).all())
+        if len(jointes) != len(ids):
+            raise HTTPException(422, "Une image jointe n'est plus disponible : ajoutez-la de nouveau")
     job = Job(
         demande=demande,
         agent=agent,
@@ -251,6 +261,9 @@ async def _creer(
         pod_api=POD,
     )
     session.add(job)
+    await session.flush()
+    for media in jointes:
+        media.job_id = job.id
     await session.commit()
     # L'identifiant ARQ est celui de la tâche : la même tâche ne peut pas être mise deux fois en file.
     await request.app.state.file.enqueue_job("traiter_job", str(job.id), _job_id=str(job.id))
@@ -260,7 +273,9 @@ async def _creer(
 
 @app.post("/jobs", status_code=202, response_model=JobSortie)
 async def creer_job(demande: DemandeJob, request: Request, session=Depends(session_db)):
-    return await _creer(request, session, demande.demande, demande.agent, demande.conversation_id)
+    return await _creer(
+        request, session, demande.demande, demande.agent, demande.conversation_id, media_ids=demande.media_ids
+    )
 
 
 @app.post("/jobs/lot", status_code=202, response_model=list[JobSortie])
@@ -343,6 +358,8 @@ async def lire_conversation(conversation_id: uuid.UUID, session=Depends(session_
 
 @app.delete("/conversations/{conversation_id}", status_code=204)
 async def supprimer_conversation(conversation_id: uuid.UUID, session=Depends(session_db)):
+    jobs = list((await session.scalars(select(Job.id).where(Job.conversation_id == conversation_id))).all())
+    await medias.supprimer_des_jobs(session, jobs)
     await session.execute(delete(Job).where(Job.conversation_id == conversation_id))
     await session.commit()
 
@@ -1121,6 +1138,8 @@ class PublierEntree(BaseModel):
     quand: datetime | None = None
     # Adresse publique d'une image (obligatoire pour Instagram).
     image_url: str | None = Field(default=None, pattern=r"^https?://")
+    # Ou une image jointe à la mission (bouton +).
+    media_id: uuid.UUID | None = None
 
 
 class PublicationSortie(BaseModel):
@@ -1154,10 +1173,18 @@ async def publier_job(job_id: uuid.UUID, entree: PublierEntree, request: Request
         quand = quand.replace(tzinfo=timezone.utc)
     if quand < datetime.now(timezone.utc) - timedelta(minutes=1):
         raise HTTPException(422, "La date de publication est déjà passée")
-    if "instagram" in entree.reseaux and not entree.image_url:
-        raise HTTPException(422, "Instagram demande une image : ajoutez l'adresse d'une photo en ligne")
-    if "tiktok" in entree.reseaux and not entree.image_url:
-        raise HTTPException(422, "TikTok demande une vidéo ou une photo : ajoutez l'adresse d'un fichier en ligne")
+    media = None
+    if entree.media_id:
+        media = await session.get(Media, entree.media_id)
+        if media is None or media.job_id != job.id:
+            raise HTTPException(404, "Image introuvable sur cette mission")
+        # LinkedIn publie ici du texte seul : il n'a pas besoin de lire l'image.
+        if set(entree.reseaux) - {"linkedin"} and not medias.peut_partager():
+            raise HTTPException(409, "Les réseaux ne peuvent pas lire une image sur votre ordinateur : renseignez URL_PUBLIQUE")
+    if "instagram" in entree.reseaux and not (entree.image_url or media):
+        raise HTTPException(422, "Instagram demande une image : ajoutez une photo")
+    if "tiktok" in entree.reseaux and not (entree.image_url or media):
+        raise HTTPException(422, "TikTok demande une vidéo ou une photo : ajoutez un fichier")
     for reseau in entree.reseaux:
         try:
             c = await diffusion.connexion(session, diffusion.COMPTE_DU_RESEAU[reseau])
@@ -1171,10 +1198,15 @@ async def publier_job(job_id: uuid.UUID, entree: PublierEntree, request: Request
         # Le post écrit pour ce réseau, sinon le premier post du livrable.
         post = next((p for p in posts if p.plateforme == reseau), posts[0])
         texte = "\n\n".join(filter(None, [post.texte, " ".join(f"#{h}" for h in post.hashtags)]))
-        publication = Publication(job_id=job.id, plateforme=reseau, texte=texte, image_url=entree.image_url or "",
-                                  programmee_le=quand)
+        if media:
+            image = "" if reseau == "linkedin" else f"{medias.PREFIXE}{media.id}"
+        else:
+            image = entree.image_url or ""
+        publication = Publication(job_id=job.id, plateforme=reseau, texte=texte, image_url=image, programmee_le=quand)
         session.add(publication)
         creees.append(publication)
+    if media and set(entree.reseaux) - {"linkedin"}:
+        medias.partager(media, quand)
     await session.commit()
     for publication in creees:
         await request.app.state.file.enqueue_job(
@@ -1189,6 +1221,111 @@ async def lister_publications(job_id: uuid.UUID | None = None, session=Depends(s
     if job_id:
         requete = requete.where(Publication.job_id == job_id)
     return (await session.scalars(requete)).all()
+
+
+class HistoriquePublications(BaseModel):
+    elements: list[PublicationSortie]
+    compteurs: dict[str, int]
+    suite: bool
+
+
+@app.get("/publications/historique", response_model=HistoriquePublications)
+async def historique_publications(
+    statut: Literal["programmee", "publiee", "echec", "annulee"] | None = None,
+    plateforme: Reseau | None = None,
+    page: int = Query(0, ge=0, le=10_000),
+    session=Depends(session_db),
+):
+    """Tout ce qui a été publié, programmé, refusé ou annulé, du plus récent au plus ancien."""
+    par_page = 20
+    # Un brouillon déposé dans l'appli TikTok compte comme publié.
+    groupe = case((Publication.statut == "envoyee", "publiee"), else_=Publication.statut)
+    filtre = [Publication.plateforme == plateforme] if plateforme else []
+    compteurs = dict.fromkeys(("programmee", "publiee", "echec", "annulee"), 0)
+    for s, n in (await session.execute(select(groupe, func.count()).where(*filtre).group_by(groupe))).all():
+        compteurs[s] = n
+    if statut:
+        filtre.append(groupe == statut)
+    lignes = (await session.scalars(
+        select(Publication).where(*filtre)
+        .order_by(func.coalesce(Publication.publiee_le, Publication.programmee_le).desc(), Publication.id)
+        .offset(page * par_page).limit(par_page + 1)
+    )).all()
+    return HistoriquePublications(
+        elements=[PublicationSortie.model_validate(p) for p in lignes[:par_page]],
+        compteurs=compteurs, suite=len(lignes) > par_page,
+    )
+
+
+class MediaSortie(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    job_id: uuid.UUID | None
+    nom: str
+    largeur: int
+    hauteur: int
+
+
+@app.post("/medias", response_model=MediaSortie, status_code=201)
+async def envoyer_media(request: Request, nom: str = Query("image", max_length=200), session=Depends(session_db)):
+    """Reçoit le fichier brut dans le corps de la requête, en s'arrêtant dès qu'il dépasse la limite."""
+    octets = bytearray()
+    async for morceau in request.stream():
+        octets += morceau
+        if len(octets) > medias.TAILLE_MAX:
+            raise HTTPException(413, "Image trop lourde : 10 Mo au maximum.")
+    if not octets:
+        raise HTTPException(422, "Fichier vide")
+    try:
+        return await medias.enregistrer(session, bytes(octets), nom)
+    except medias.ImageRefusee as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _reponse_image(octets: bytes, cache: str) -> Response:
+    return Response(octets, media_type="image/jpeg",
+                    headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/medias/public/{jeton}.jpg")
+async def lire_media_public(jeton: str, request: Request):
+    """Adresse lue par Facebook, Instagram et TikTok, ouverte seulement autour de la date de publication."""
+    async with request.app.state.sessions(info={"systeme": True}) as session:
+        media = await session.scalar(select(Media).where(Media.jeton == jeton))
+    if media is None or not media.partage_jusquau or media.partage_jusquau < datetime.now(timezone.utc):
+        raise HTTPException(404, "Image introuvable")
+    try:
+        return _reponse_image(await stockage().lire(media.cle), "no-store")
+    except OSError as e:
+        raise HTTPException(404, "Image introuvable") from e
+
+
+@app.get("/medias/{media_id}/fichier")
+async def lire_media(media_id: uuid.UUID, session=Depends(session_db)):
+    media = await session.get(Media, media_id)
+    if media is None:
+        raise HTTPException(404, "Image introuvable")
+    try:
+        return _reponse_image(await stockage().lire(media.cle), "private, max-age=86400")
+    except OSError as e:
+        raise HTTPException(404, "Image introuvable") from e
+
+
+@app.delete("/medias/{media_id}", status_code=204)
+async def retirer_media(media_id: uuid.UUID, session=Depends(session_db)):
+    """Retire une image pas encore envoyée avec une demande."""
+    media = await session.get(Media, media_id)
+    if media is None:
+        raise HTTPException(404, "Image introuvable")
+    if media.job_id is not None:
+        raise HTTPException(409, "Cette image est déjà jointe à une mission")
+    await medias.supprimer(session, [media])
+
+
+@app.get("/jobs/{job_id}/medias", response_model=list[MediaSortie])
+async def medias_du_job(job_id: uuid.UUID, session=Depends(session_db)):
+    return (await session.scalars(select(Media).where(Media.job_id == job_id).order_by(Media.cree_le))).all()
 
 
 @app.delete("/publications/{publication_id}", response_model=PublicationSortie)

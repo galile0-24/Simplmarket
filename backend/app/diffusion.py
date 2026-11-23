@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from . import reseaux
+from . import medias, reseaux
 from .config import settings
 from .db import ConnexionReseau, Publication, cle_espace
 from .reseaux import ErreurReseau
@@ -66,12 +66,13 @@ async def publier(sessions: async_sessionmaker, publication_id: uuid.UUID) -> No
             if not pret_a_publier(c, p.plateforme):
                 raise ErreurReseau(f"Choisissez le compte {NOMS_RESEAUX[p.plateforme]} à utiliser (onglet Connexions).")
             d = c.donnees
+            image = await medias.adresse(session, p.image_url)
             if p.plateforme == "facebook":
-                resultat = await reseaux.facebook_publier(d["page_id"], d["page_jeton"], p.texte, p.image_url or None)
+                resultat = await reseaux.facebook_publier(d["page_id"], d["page_jeton"], p.texte, image)
             elif p.plateforme == "instagram":
-                resultat = await reseaux.instagram_publier(d["ig_id"], d["page_jeton"], p.texte, p.image_url or None)
+                resultat = await reseaux.instagram_publier(d["ig_id"], d["page_jeton"], p.texte, image)
             elif p.plateforme == "tiktok":
-                resultat = await reseaux.tiktok_publier(c.jeton, p.texte, p.image_url or None,
+                resultat = await reseaux.tiktok_publier(c.jeton, p.texte, image,
                                                         settings().tiktok_publication_directe)
             else:
                 resultat = await reseaux.linkedin_publier(d["organisation"], c.jeton, p.texte)

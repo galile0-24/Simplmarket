@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { api, estActif, type ChoixAgent, type Job } from "./api";
 import Apercus from "./Apercu";
 import { BoutonsRegies, PanneauPublier } from "./Diffusion";
+import { BoutonPlus, ImagesMission, Vignettes, useImagesJointes } from "./PiecesJointes";
 import { IconeAgent, boutonSecondaire, duree, useJoueurs, useNoms } from "./ui";
 
 
@@ -35,7 +36,8 @@ export default function Conversation({
     refetchInterval: (r) => (r.state.data?.some((j) => estActif(j.statut)) ? 1500 : false),
   });
   const envoyer = useMutation({
-    mutationFn: (demande: string) => api.creer(demande, agent, conversationId),
+    mutationFn: ({ demande, images = [] }: { demande: string; images?: string[] }) =>
+      api.creer(demande, agent, conversationId, images),
     onSuccess: (job) => {
       client.invalidateQueries({ queryKey: ["conversations"] });
       if (conversationId === null) onCreee(job.conversation_id);
@@ -57,7 +59,7 @@ export default function Conversation({
       agent={agent}
       setAgent={setAgent}
       occupe={occupe}
-      onEnvoyer={(texte) => envoyer.mutate(texte)}
+      onEnvoyer={(demande, images, reussi) => envoyer.mutate({ demande, images }, { onSuccess: reussi })}
       erreur={envoyer.error?.message}
     />
   );
@@ -84,7 +86,7 @@ export default function Conversation({
               .map(({ a, ex }) => (
                 <button
                   key={ex}
-                  onClick={() => envoyer.mutate(ex)}
+                  onClick={() => envoyer.mutate({ demande: ex })}
                   disabled={envoyer.isPending}
                   title={noms[a.cle]}
                   className="max-w-full truncate rounded-full border border-bordure px-3 py-1.5 text-[13px] text-doux transition-colors hover:border-bordure-forte hover:text-texte"
@@ -124,20 +126,24 @@ function Saisie({
   agent: ChoixAgent;
   setAgent: (a: ChoixAgent) => void;
   occupe: boolean;
-  onEnvoyer: (texte: string) => void;
+  onEnvoyer: (texte: string, images: string[], reussi: () => void) => void;
   erreur?: string;
 }) {
   const [texte, setTexte] = useState("");
   const { noms, courts } = useNoms();
-  const valide = texte.trim().length >= 3 && !occupe;
+  const images = useImagesJointes();
+  const valide = texte.trim().length >= 3 && !occupe && !images.enCours;
   const envoyer = () => {
     if (!valide) return;
-    onEnvoyer(texte.trim());
-    setTexte("");
+    onEnvoyer(texte.trim(), images.ids, () => {
+      setTexte("");
+      images.vider();
+    });
   };
   return (
     <div>
       <div className="rounded-xl border border-bordure bg-fond-doux transition-colors focus-within:border-bordure-forte">
+        <div className="px-4 pt-3 pb-1 empty:hidden"><Vignettes images={images} /></div>
         <textarea
           rows={3}
           value={texte}
@@ -152,6 +158,7 @@ function Saisie({
           className="block max-h-60 w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] outline-none placeholder:text-doux"
         />
         <div className="flex items-center gap-2 px-3 pb-3">
+          <BoutonPlus images={images} className="h-8 w-8" />
           <label className={verrouille ? "hidden" : "relative"}>
             <span className="sr-only">Agent</span>
             <select
@@ -196,9 +203,11 @@ function Echange({ job }: { job: Job }) {
   });
   const { noms } = useNoms();
   const nomAgent = noms[job.agent];
+  const medias = useQuery({ queryKey: ["medias", job.id], queryFn: () => api.mediasDuJob(job.id), staleTime: Infinity });
 
   return (
     <div className="space-y-5">
+      <ImagesMission medias={medias.data ?? []} />
       <div className="flex justify-end">
         <p className="max-w-[85%] rounded-xl border border-bordure bg-fond-doux px-4 py-2.5 text-[15px] whitespace-pre-wrap">
           {job.demande}

@@ -11,6 +11,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 
 RUN useradd --create-home --uid 1000 app
+# Les images des clients (volume Docker) : le dossier doit appartenir à l'utilisateur de l'appli.
+RUN mkdir -p /donnees/medias && chown -R app:app /donnees
 USER app
 
 # 8000 : API ; 9100 : métriques du worker

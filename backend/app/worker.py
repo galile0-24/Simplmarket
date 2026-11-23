@@ -19,13 +19,13 @@ from sqlalchemy import select
 
 from .config import settings
 from .db import STATUTS_FINAUX, Affectation, AlerteBudget, ConnexionReseau, Espace, Job, creer_moteur, creer_sessions, initialiser
-from .generation import ErreurDefinitive, ErreurTemporaire
+from .generation import IMAGES, ErreurDefinitive, ErreurTemporaire
 from .graphe import GRAPHE
 from .benchmarks import actualiser as actualiser_benchmarks
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .credits import AUTORISES, fournisseurs_autorises
 from .diffusion import publier as publier_publication
-from . import boite, facturation
+from . import boite, facturation, medias
 from .google import donnees_seo
 from .semaine import active, importer, periode
 
@@ -113,6 +113,8 @@ async def traiter_job(ctx: dict, job_id: str) -> None:
         appels: list = []
         # Mode réel : seuls les modèles qui ont encore du crédit peuvent travailler sur cette mission.
         AUTORISES.set(None if settings().generateur == "simule" else await fournisseurs_autorises(session))
+        # Les images jointes passent à côté de l'état du graphe, qui reste inchangé.
+        IMAGES.set(await medias.images_du_job(session, job.id))
         try:
             with collecte() as appels:
                 final = await GRAPHE.ainvoke(
