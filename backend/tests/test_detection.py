@@ -10,6 +10,7 @@ import pytest
 
 from app import detection
 from app.detection import Mission, Reponse, decider, detecter, detection_demo
+from app.identite import en_texte
 
 
 def page(titre: str, description: str = "") -> str:
@@ -31,6 +32,12 @@ def site(monkeypatch):
 
     original = httpx.AsyncClient
     monkeypatch.setattr(detection.httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(repondre), **kw))
+
+    # Les sites de ces tests sont fictifs : pas de résolution DNS.
+    async def adresse_publique(_url):
+        return None
+
+    monkeypatch.setattr("app.identite._verifier", adresse_publique)
     return pages
 
 
@@ -179,3 +186,27 @@ def test_appliquer_ne_recopie_pas_un_secteur_incertain():
     marque = profil()
     detection.appliquer(marque, detection_cuisine(confidence=0.4), "https://dupont.fr")
     assert marque.secteur == "" and marque.theme_id == "neutral"
+
+
+@pytest.mark.parametrize("cible", ["http://127.0.0.1:8000/metrics", "http://redis:6379/", "http://169.254.169.254/latest/meta-data/"])
+def test_analyse_refuse_le_reseau_interne(monkeypatch, cible):
+    """Directement ou par une redirection : aucune requête ne doit partir vers une adresse interne."""
+    demandes = []
+
+    def repondre(requete: httpx.Request):
+        demandes.append(str(requete.url))
+        return httpx.Response(302, headers={"location": cible})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(detection.httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(repondre), **kw))
+    with pytest.raises(detection.SiteIllisible):
+        asyncio.run(detection.lire_page(cible))
+    assert demandes == []
+    with pytest.raises(detection.SiteIllisible):
+        asyncio.run(detection.lire_page("https://1.1.1.1/"))
+    assert demandes == ["https://1.1.1.1/"]
+
+
+def test_page_en_ancien_encodage_et_page_coupee():
+    assert en_texte("Pâtisserie".encode("cp1252")) == "Pâtisserie"
+    assert en_texte("été".encode()[:-1]) == "ét"

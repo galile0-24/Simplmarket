@@ -215,6 +215,10 @@ class Marque(Locataire, Base):
     theme_confirmed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # Missions proposées par la détection : [{label, role_key, brief}].
     missions_suggerees: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    # Identité visuelle lue sur le site (présentation seulement) : logo dans le stockage, couleur, site déjà lu.
+    logo_cle: Mapped[str | None] = mapped_column(Text)
+    couleur: Mapped[str | None] = mapped_column(String(7))
+    identite_site: Mapped[str | None] = mapped_column(Text)
 
     def en_texte(self) -> str:
         champs = {
@@ -650,6 +654,9 @@ async def initialiser(moteur: AsyncEngine, essais: int = 15) -> None:
                     "detected_sector TEXT NOT NULL DEFAULT ''",
                     "theme_confirmed BOOLEAN NOT NULL DEFAULT false",
                     "missions_suggerees JSONB NOT NULL DEFAULT '[]'::jsonb",
+                    "logo_cle TEXT",
+                    "couleur VARCHAR(7)",
+                    "identite_site TEXT",
                 ):
                     await conn.execute(text(f"ALTER TABLE marque ADD COLUMN IF NOT EXISTS {colonne}"))
                 await conn.execute(text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS apercu JSONB"))

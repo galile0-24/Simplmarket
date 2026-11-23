@@ -292,7 +292,7 @@ function Coquille({
           {modeDemo && (
             <span className="hidden rounded-full bg-fond-doux px-3 py-1 text-xs text-doux sm:inline">Démo gratuite</span>
           )}
-          <MenuCompte initiale={initiale} onEntreprise={() => aller("marque")} />
+          <MenuCompte initiale={initiale} logo={profil.logo_version} onEntreprise={() => aller("marque")} />
         </header>
         {/* Chaque onglet entre en fondu : la clé relance l'animation à chaque changement. */}
         <div key={onglet} className="entree-page flex min-h-0 flex-1">{children(ouvrir)}</div>
@@ -335,11 +335,21 @@ function BoutonNav({
   );
 }
 
-function MenuCompte({ initiale, onEntreprise }: { initiale: string; onEntreprise: () => void }) {
+function MenuCompte({
+  initiale,
+  logo,
+  onEntreprise,
+}: {
+  initiale: string;
+  logo: string | null;
+  onEntreprise: () => void;
+}) {
   const client = useQueryClient();
   const moi = client.getQueryData<Moi>(["moi"]);
   const [ouvert, setOuvert] = useState(false);
+  const [logoCasse, setLogoCasse] = useState<string | null>(null);
   const zone = useRef<HTMLDivElement>(null);
+  const avecLogo = !!logo && logoCasse !== logo;
 
   useEffect(() => {
     if (!ouvert) return;
@@ -369,9 +379,16 @@ function MenuCompte({ initiale, onEntreprise }: { initiale: string; onEntreprise
         aria-label="Votre compte"
         aria-expanded={ouvert}
         aria-haspopup="menu"
-        className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-sm font-semibold text-white"
+        className={`flex h-9 w-9 items-center justify-center overflow-hidden text-sm font-semibold ${
+          // Un logo est souvent carré : un rond couperait ses coins.
+          avecLogo ? "rounded-lg bg-white ring-1 ring-bordure" : "rounded-full bg-accent text-white"
+        }`}
       >
-        {initiale}
+        {avecLogo ? (
+          <img src={`/api/marque/logo?v=${logo}`} alt="" onError={() => setLogoCasse(logo)} className="h-full w-full object-contain" />
+        ) : (
+          initiale
+        )}
       </button>
       {ouvert && (
         <div role="menu" className="fenetre-entree absolute right-0 z-30 mt-2 w-64 rounded-2xl border border-bordure bg-fond p-2 shadow-lg">

@@ -15,10 +15,24 @@
   --accent: #0b57d0;
   --accent-fort: #0842a0;
   --accent-doux: #d3e3fd;
+  --accent-ombre: rgba(11, 87, 208, 0.7);
+  --degrade: linear-gradient(90deg, #0b57d0 0%, #3b82f6 45%, #06b6d4 100%);
   --succes: #0a8f3c;
   --attente: #d97706;
   --erreur: #dc2626;
   --info: #2563eb;
+}
+
+/* Couleur de l'entreprise connectée : seul --accent est posé, tout le reste de la palette en découle. */
+:root[data-marque] {
+  --accent-fort: color-mix(in srgb, var(--accent) 80%, black);
+  --accent-doux: color-mix(in srgb, var(--accent) 16%, white);
+  --accent-ombre: color-mix(in srgb, var(--accent) 70%, transparent);
+  --degrade: linear-gradient(90deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 68%, white) 100%);
+  --fond-doux: color-mix(in srgb, var(--accent) 5%, #f6f7f8);
+  --fond-survol: color-mix(in srgb, var(--accent) 11%, #eceef1);
+  --bordure: color-mix(in srgb, var(--accent) 8%, #e5e7eb);
+  --bordure-forte: color-mix(in srgb, var(--accent) 18%, #cbd5e1);
 }
 
 @theme inline {
@@ -70,7 +84,7 @@ h2 {
 
 /* Dégradé de la salutation de l'accueil. */
 .texte-degrade {
-  background: linear-gradient(90deg, #0b57d0 0%, #3b82f6 45%, #06b6d4 100%);
+  background: var(--degrade);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

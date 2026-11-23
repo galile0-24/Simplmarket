@@ -4,6 +4,7 @@ Lancement : arq app.worker.WorkerSettings
 Si le pod meurt en pleine tâche, ARQ la redonne à un autre worker, qui reprend
 après la dernière étape enregistrée en base.
 """
+import hashlib
 import json
 import logging
 import socket
@@ -18,16 +19,18 @@ from prometheus_client import Counter, Histogram, start_http_server
 from sqlalchemy import select
 
 from .config import settings
-from .db import STATUTS_FINAUX, Affectation, AlerteBudget, ConnexionReseau, Espace, Job, creer_moteur, creer_sessions, initialiser
+from .db import STATUTS_FINAUX, Affectation, AlerteBudget, ConnexionReseau, Espace, Job, Marque, cle_espace, creer_moteur, creer_sessions, initialiser
 from .generation import IMAGES, ErreurDefinitive, ErreurTemporaire
 from .graphe import GRAPHE
 from .benchmarks import actualiser as actualiser_benchmarks
 from .consommation import collecte, enregistrer as enregistrer_consommation
 from .credits import AUTORISES, fournisseurs_autorises
 from .diffusion import publier as publier_publication
-from . import boite, facturation, medias
+from . import boite, facturation, identite, medias
+from .detection import normaliser
 from .google import donnees_seo
 from .semaine import active, importer, periode
+from .stockage import stockage
 
 log = logging.getLogger(__name__)
 
@@ -146,6 +149,26 @@ async def publier(ctx: dict, publication_id: str) -> None:
     await publier_publication(ctx["sessions"], uuid.UUID(publication_id))
 
 
+async def importer_identite(ctx: dict, espace: str) -> None:
+    """Lit le logo et la couleur sur le site du client. Un échec n'est pas retenté avant une nouvelle analyse."""
+    async with ctx["sessions"](info={"espace": uuid.UUID(espace)}) as session:
+        marque = await session.get(Marque, cle_espace(session))
+        if marque is None or not marque.site or marque.identite_site == marque.site:
+            return
+        site = marque.site
+        # La connexion à la base n'est pas gardée pendant la lecture du site.
+        await session.commit()
+        resultat = await identite.extraire(normaliser(site))
+        ancienne, cle = marque.logo_cle, None
+        if resultat.logo:
+            cle = f"{espace}/logo-{hashlib.sha256(resultat.logo).hexdigest()[:16]}.png"
+            await stockage().ecrire(cle, resultat.logo)
+        marque.logo_cle, marque.couleur, marque.identite_site = cle, resultat.couleur, site
+        await session.commit()
+        if ancienne and ancienne != cle:
+            await stockage().supprimer(ancienne)
+
+
 async def benchmarks(ctx: dict) -> None:
     """Met à jour les benchmarks des modèles (planifié chaque jour)."""
     await actualiser_benchmarks(ctx["sessions"])
@@ -229,7 +252,8 @@ async def arret(ctx: dict) -> None:
 
 class WorkerSettings:
     functions = [traiter_job, func(importer_semaine, timeout=1800, max_tries=1), func(benchmarks, max_tries=1),
-                 func(publier, max_tries=1), func(relever_boite, max_tries=1, timeout=120)]
+                 func(publier, max_tries=1), func(relever_boite, max_tries=1, timeout=120),
+                 func(importer_identite, max_tries=1, timeout=40, keep_result=0)]
     cron_jobs = [
         cron(importer_semaine, weekday=0, hour=6, minute=0, timeout=1800, max_tries=1),
         cron(benchmarks, hour=5, minute=0, max_tries=1),

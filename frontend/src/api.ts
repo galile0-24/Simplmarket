@@ -389,6 +389,9 @@ export interface Profil extends Marque {
   detected_sector: string;
   theme_confirmed: boolean;
   missions_suggerees: MissionSuggeree[];
+  couleur: string | null;
+  logo_version: string | null;
+  identite_en_cours: boolean;
 }
 
 export interface Detection {

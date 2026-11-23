@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Catalogue, type ChoixAgent, type CleRole, type Profil, type Statut, type Theme } from "./api";
 
@@ -89,7 +89,24 @@ function habiller(theme: Theme): Record<Role, JoueurAffiche> {
 /** Fournit à toute l'interface l'habillage du client : thème choisi, personnages, vocabulaire. */
 export function FournisseurJoueurs({ children }: { children: ReactNode }) {
   const catalogue = useQuery({ queryKey: ["themes"], queryFn: api.themes, staleTime: Infinity });
-  const profil = useQuery({ queryKey: ["marque"], queryFn: api.marque });
+  const profil = useQuery({
+    queryKey: ["marque"],
+    queryFn: api.marque,
+    // Le logo et la couleur sont lus sur le site en arrière-plan ; on arrête d'attendre au bout d'une minute.
+    refetchInterval: (r) => (r.state.data?.identite_en_cours && r.state.dataUpdateCount < 20 ? 3000 : false),
+  });
+  const couleur = profil.data?.couleur;
+  useEffect(() => {
+    if (!couleur) return;
+    const racine = document.documentElement;
+    racine.style.setProperty("--accent", couleur);
+    racine.dataset.marque = "";
+    // Déconnexion ou changement de compte : la page publique retrouve ses couleurs.
+    return () => {
+      racine.style.removeProperty("--accent");
+      delete racine.dataset.marque;
+    };
+  }, [couleur]);
   const themeId = profil.data?.theme_id;
   // L'équipe de la semaine (vrais joueurs) n'habille que le thème football.
   const semaine = useQuery({
@@ -259,5 +276,5 @@ export function ilYA(date: string) {
 
 export const bouton =
   "inline-flex h-10 items-center justify-center gap-2 rounded-full px-5 text-sm font-medium transition-all duration-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
-export const boutonPrincipal = `${bouton} bg-accent text-white shadow-[0_8px_20px_-10px_rgba(11,87,208,0.7)] hover:-translate-y-px hover:bg-accent-fort hover:shadow-[0_12px_24px_-10px_rgba(11,87,208,0.75)]`;
+export const boutonPrincipal = `${bouton} bg-accent text-white shadow-[0_8px_20px_-10px_var(--accent-ombre)] hover:-translate-y-px hover:bg-accent-fort hover:shadow-[0_12px_24px_-10px_var(--accent-ombre)]`;
 export const boutonSecondaire = `${bouton} border border-bordure bg-fond text-accent hover:bg-accent-doux/50`;

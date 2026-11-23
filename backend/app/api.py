@@ -226,6 +226,10 @@ class MarqueSortie(MarqueEntree):
     theme_confirmed: bool = False
     # Missions proposées par la dernière détection (liste générique tant qu'il n'y en a pas).
     missions_suggerees: list[MissionSortie] = []
+    # Identité visuelle lue sur le site.
+    couleur: str | None = None
+    logo_version: str | None = None
+    identite_en_cours: bool = False
 
 
 async def _marque(session) -> Marque:
@@ -235,8 +239,15 @@ async def _marque(session) -> Marque:
     )
 
 
+def _identite_a_lire(marque: Marque) -> bool:
+    return bool((marque.site or "").strip()) and marque.identite_site != marque.site
+
+
 def _sortie_marque(marque: Marque) -> MarqueSortie:
     sortie = MarqueSortie.model_validate(marque, from_attributes=True)
+    # Change avec le fichier : le navigateur recharge le logo seulement quand il est différent.
+    sortie.logo_version = marque.logo_cle.rsplit("-", 1)[-1].removesuffix(".png") if marque.logo_cle else None
+    sortie.identite_en_cours = _identite_a_lire(marque)
     if not sortie.missions_suggerees:
         sortie.missions_suggerees = [MissionSortie(**m.model_dump()) for m in MISSIONS_GENERIQUES]
     return sortie
@@ -618,6 +629,8 @@ async def detecter_theme(entree: DetectionEntree, session=Depends(session_db)):
         return resultat
     marque = await _marque(session)
     resultat.champs_remplis = appliquer(marque, resultat, normaliser(entree.url))
+    # Analyser son site relit aussi son logo et sa couleur.
+    marque.identite_site = None
     if marque.theme_confirmed and marque.theme_id != resultat.theme_id:
         # Le choix du client prime : le thème détecté devient une simple suggestion.
         detecte = resultat.theme_id
@@ -651,8 +664,27 @@ async def choisir_theme(entree: ThemeEntree, session=Depends(session_db)):
 
 
 @app.get("/marque", response_model=MarqueSortie)
-async def lire_marque(session=Depends(session_db)):
-    return _sortie_marque(await _marque(session))
+async def lire_marque(request: Request, session=Depends(session_db)):
+    marque = await _marque(session)
+    if _identite_a_lire(marque):
+        # Vaut pour tous les clients, anciens compris : le logo et la couleur arrivent dès que le site est connu.
+        await request.app.state.file.enqueue_job(
+            "importer_identite", str(marque.espace_id), _job_id=f"identite-{marque.espace_id}",
+        )
+    return _sortie_marque(marque)
+
+
+@app.get("/marque/logo")
+async def lire_logo(session=Depends(session_db)):
+    marque = await _marque(session)
+    if not marque.logo_cle:
+        raise HTTPException(404, "Aucun logo")
+    try:
+        octets = await stockage().lire(marque.logo_cle)
+    except OSError as e:
+        raise HTTPException(404, "Aucun logo") from e
+    return Response(octets, media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=2592000, immutable", "X-Content-Type-Options": "nosniff"})
 
 
 @app.put("/marque", response_model=MarqueSortie)

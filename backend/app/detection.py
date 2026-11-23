@@ -17,11 +17,13 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from .generation import ErreurDefinitive, ErreurTemporaire, appeler_claude, simule
+from .identite import AdresseRefusee, en_texte, telecharger
 from .themes import CATALOGUE, SECTEURS_SENSIBLES, THEME_PAR_DEFAUT, est_sensible
 
 log = logging.getLogger(__name__)
 
 SEUIL_CONFIANCE = 0.6
+TAILLE_PAGE = 300_000
 RoleMission = Literal["content", "seo", "ads", "market_watch", "social", "reporting"]
 
 
@@ -178,13 +180,14 @@ class SiteIllisible(Exception):
 async def lire_page(url: str) -> tuple[str, str]:
     """Renvoie (titre, description) de la page, ou lève SiteIllisible."""
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as http:
-            reponse = await http.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Simplmarket/1.0)"})
-    except httpx.HTTPError as e:
+        # L'adresse vient du client : le serveur ne suit que des adresses publiques, redirections comprises.
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as http:
+            lu = await telecharger(http, url, TAILLE_PAGE, tronquer=True)
+    except (httpx.HTTPError, AdresseRefusee, UnicodeError) as e:
         raise SiteIllisible(str(e) or e.__class__.__name__) from e
-    if reponse.status_code >= 400:
-        raise SiteIllisible(f"réponse {reponse.status_code}")
-    page = reponse.text[:300_000]
+    if lu is None:
+        raise SiteIllisible("page refusée, introuvable ou trop de redirections")
+    page = en_texte(lu[0])
     titre = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
     description = re.search(
         r"<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']*)", page, re.I
