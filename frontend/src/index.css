@@ -1,36 +1,38 @@
 @import "tailwindcss";
 
-/* Palette monochrome, clair et sombre (suit le réglage du système). */
+/* Palette blanc et bleu : fond blanc, bleu pour ce qui agit ou est choisi (boutons, onglet actif, barres).
+   Le bleu (#1d4ed8) garde un contraste AA sur blanc, y compris pour le texte. */
 :root {
+  color-scheme: light;
   --fond: #ffffff;
-  --fond-doux: #fafafa;
-  --fond-survol: #f2f2f2;
-  --bordure: #ebebeb;
-  --bordure-forte: #d4d4d4;
-  --texte: #171717;
-  --texte-doux: #666666;
+  --fond-doux: #f0f4f9;
+  --fond-survol: #e4e9f2;
+  --bordure: #e3e7ee;
+  --bordure-forte: #cbd5e1;
+  --texte: #1f1f1f;
+  --texte-doux: #5f6368;
   --inverse: #ffffff;
+  --accent: #0b57d0;
+  --accent-fort: #0842a0;
+  --accent-doux: #d3e3fd;
+  --accent-ombre: rgba(11, 87, 208, 0.7);
+  --degrade: linear-gradient(90deg, #0b57d0 0%, #3b82f6 45%, #06b6d4 100%);
   --succes: #0a8f3c;
-  --attente: #e5a000;
-  --erreur: #e5484d;
-  --info: #006bff;
+  --attente: #d97706;
+  --erreur: #dc2626;
+  --info: #2563eb;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fond: #0a0a0a;
-    --fond-doux: #111111;
-    --fond-survol: #1a1a1a;
-    --bordure: #262626;
-    --bordure-forte: #3a3a3a;
-    --texte: #ededed;
-    --texte-doux: #a1a1a1;
-    --inverse: #0a0a0a;
-    --succes: #3ecf6e;
-    --attente: #f5b83d;
-    --erreur: #ff6369;
-    --info: #47a8ff;
-  }
+/* Couleur de l'entreprise connectée : seul --accent est posé, tout le reste de la palette en découle. */
+:root[data-marque] {
+  --accent-fort: color-mix(in srgb, var(--accent) 80%, black);
+  --accent-doux: color-mix(in srgb, var(--accent) 16%, white);
+  --accent-ombre: color-mix(in srgb, var(--accent) 70%, transparent);
+  --degrade: linear-gradient(90deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 68%, white) 100%);
+  --fond-doux: color-mix(in srgb, var(--accent) 5%, #f6f7f8);
+  --fond-survol: color-mix(in srgb, var(--accent) 11%, #eceef1);
+  --bordure: color-mix(in srgb, var(--accent) 8%, #e5e7eb);
+  --bordure-forte: color-mix(in srgb, var(--accent) 18%, #cbd5e1);
 }
 
 @theme inline {
@@ -46,19 +48,46 @@
   --color-attente: var(--attente);
   --color-erreur: var(--erreur);
   --color-info: var(--info);
+  --color-accent: var(--accent);
+  --color-accent-fort: var(--accent-fort);
+  --color-accent-doux: var(--accent-doux);
   --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, monospace;
+}
+
+/* Coins plus doux partout : chaque taille d'arrondi de Tailwind est relevée d'un cran. */
+@theme {
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-xl: 1.125rem;
+  --radius-2xl: 1.5rem;
+  --radius-3xl: 2rem;
 }
 
 body {
   background: var(--fond);
   color: var(--texte);
   -webkit-font-smoothing: antialiased;
+  font-feature-settings: "ss01", "cv11";
+}
+
+/* Titres serrés, à la manière de Vercel et Stripe. */
+h1,
+h2 {
+  letter-spacing: -0.035em;
 }
 
 ::selection {
-  background: var(--texte);
+  background: var(--accent);
   color: var(--inverse);
+}
+
+/* Dégradé de la salutation de l'accueil. */
+.texte-degrade {
+  background: var(--degrade);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 /* Rendu Markdown des livrables. */
@@ -152,4 +181,118 @@ body {
   background: var(--fond-doux);
   font-weight: 500;
   color: var(--texte-doux);
+}
+
+/* Vitrine : les étapes de la mission d'exemple apparaissent l'une après l'autre. */
+.apparition {
+  animation: apparition 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes apparition {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Changement de page : la nouvelle page monte et se précise. */
+.entree-page {
+  animation: entree-page 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes entree-page {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+    filter: blur(6px);
+  }
+}
+
+/* Sections de la vitrine révélées au défilement. */
+.revele {
+  opacity: 0;
+  transform: translateY(28px);
+  transition:
+    opacity 0.8s cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 0.8s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.revele.visible {
+  opacity: 1;
+  transform: none;
+}
+
+/* Halos colorés flottants derrière le héros. */
+.halo {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(72px);
+  animation: flotter 16s ease-in-out infinite alternate;
+}
+@keyframes flotter {
+  50% {
+    transform: translate3d(36px, -28px, 0) scale(1.08);
+  }
+  100% {
+    transform: translate3d(-24px, 20px, 0) scale(0.96);
+  }
+}
+
+/* Trame de points, estompée sur les bords. */
+.trame {
+  background-image: radial-gradient(var(--bordure-forte) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 70% 65% at 50% 35%, #000 25%, transparent 75%);
+}
+
+/* Bandeau en biais, comme les sections de Stripe. */
+.oblique {
+  clip-path: polygon(0 3.5vw, 100% 0, 100% calc(100% - 3.5vw), 0 100%);
+}
+
+/* Cartes qui se soulèvent au survol. */
+.carte-vivante {
+  transition:
+    transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.25s,
+    border-color 0.25s;
+}
+.carte-vivante:hover {
+  transform: translateY(-4px);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--bordure));
+  box-shadow: 0 22px 44px -24px rgba(11, 87, 208, 0.4);
+}
+
+/* Fenêtres : le fond s'assombrit, la fenêtre arrive en douceur. */
+.fondu {
+  animation: fondu 0.25s ease both;
+}
+@keyframes fondu {
+  from {
+    opacity: 0;
+  }
+}
+.fenetre-entree {
+  animation: fenetre-entree 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes fenetre-entree {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apparition,
+  .entree-page,
+  .halo,
+  .fondu,
+  .fenetre-entree {
+    animation: none;
+  }
+  .revele {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .carte-vivante:hover {
+    transform: none;
+  }
 }

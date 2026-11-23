@@ -7,6 +7,8 @@ arq==0.28.0
 google-genai==2.34.0
 httpx==0.28.1
 langgraph==1.2.18
+anthropic==2.3.0
+Pillow==11.3.0
 # Azure : télémétrie (Application Insights), identité managée et archives Blob
 azure-monitor-opentelemetry==1.8.12
 azure-identity==1.27.0

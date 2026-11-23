@@ -7,6 +7,7 @@ from google.genai import errors as genai_errors
 
 from app import generation
 from app.config import settings
+from app.consommation import collecte as generation_collecte
 
 
 @pytest.fixture(autouse=True)
@@ -14,6 +15,7 @@ def reglages(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://test@localhost/test")
     monkeypatch.setenv("DUREE_ETAPE_SIMULEE", "0")
     monkeypatch.setenv("GENERATEUR", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "cle-de-test")
     monkeypatch.setenv("RECHERCHE_WEB", "false")
     settings.cache_clear()
     yield
@@ -146,7 +148,7 @@ def relire_avec(monkeypatch, brouillon, relecture):
         return relecture
 
     monkeypatch.setattr(generation, "appeler_modele", faux_modele)
-    return asyncio.run(generation.relire("veille", "Demande", "", brouillon))
+    return asyncio.run(generation.relire("veille", "Demande", "", brouillon))[0]
 
 
 def test_la_relecture_ne_peut_pas_retirer_l_avertissement(monkeypatch):
@@ -167,11 +169,12 @@ def test_pas_d_avertissement_quand_la_recherche_est_active(monkeypatch):
 def test_mode_simule_de_bout_en_bout(monkeypatch):
     monkeypatch.setenv("GENERATEUR", "simule")
     settings.cache_clear()
+    monkeypatch.setattr(generation, "autorise", lambda _: True)
 
     async def parcours():
-        cle, _ = await generation.choisir_agent("Fais un audit SEO du site", "")
-        brouillon = await generation.executer_agent(cle, "audit", "", "")
-        return cle, await generation.relire(cle, "audit", "", brouillon)
+        cle, _, _ = await generation.choisir_agent("Fais un audit SEO du site", "")
+        brouillon, _ = await generation.executer_agent(cle, "audit", "", "")
+        return cle, (await generation.relire(cle, "audit", "", brouillon))[0]
 
     cle, final = asyncio.run(parcours())
     assert cle == "seo"
@@ -184,3 +187,22 @@ def test_database_url_est_obligatoire(monkeypatch):
     settings.cache_clear()
     with pytest.raises(ValueError):
         settings()
+
+
+def test_en_mode_gemini_le_poste_par_defaut_revient_a_gemini(client):
+    client.reponse = reponse_gemini("Livrable Gemini")
+
+    async def jamais():
+        raise AssertionError
+
+    texte, joueur = asyncio.run(generation.jouer("claude", "Consigne", "Demande", jamais))
+    assert (texte, joueur) == ("Livrable Gemini", "gemini")
+
+
+def test_gemini_voit_les_images_et_sa_consommation_est_notee(client):
+    client.reponse = reponse_gemini()
+    client.reponse.usage_metadata = SimpleNamespace(prompt_token_count=10, candidates_token_count=4, thoughts_token_count=3)
+    with generation_collecte() as appels:
+        appeler(images=(b"jpeg",))
+    assert client.dernier_appel["contents"][0].inline_data.data == b"jpeg"
+    assert (appels[0].fournisseur, appels[0].tokens_entree, appels[0].tokens_sortie) == ("gemini", 10, 7)

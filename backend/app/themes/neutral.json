@@ -1,0 +1,160 @@
+{
+  "id": "neutral",
+  "label": "Agence",
+  "description": "Une équipe d'agence marketing classique : chaque expert est présenté par son métier, sans univers particulier. Thème par défaut, adapté à toutes les activités.",
+  "sectors": [
+    "services aux entreprises",
+    "conseil",
+    "artisanat",
+    "commerce de détail",
+    "immobilier",
+    "industrie",
+    "santé",
+    "juridique",
+    "finance",
+    "éducation",
+    "association",
+    "traduction",
+    "bâtiment et travaux publics",
+    "rénovation",
+    "transport",
+    "beauté et coiffure",
+    "garage automobile",
+    "tourisme"
+  ],
+  "vocabulary": {
+    "team": "Votre équipe",
+    "mission": "Mission",
+    "missions": "Missions",
+    "deliverable_ready": "Livrable prêt",
+    "substitute": "Renfort",
+    "step_received": "Demande reçue",
+    "step_working": "Expert au travail",
+    "step_review": "Relecture qualité",
+    "step_ready": "Prêt"
+  },
+  "roles": {
+    "supervisor": {
+      "title": "Cheffe de projet",
+      "persona_name": "Claire",
+      "tagline": "Lit votre demande et la confie à l'expert le plus adapté",
+      "avatar": {
+        "couleur": "#334155",
+        "secondaire": "#334155",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "CP",
+        "alt": "Pastille ardoise marquée CP, la cheffe de projet"
+      }
+    },
+    "content": {
+      "title": "Rédactrice",
+      "persona_name": "Léa",
+      "tagline": "Écrit vos articles, newsletters et e-mails",
+      "avatar": {
+        "couleur": "#1d4ed8",
+        "secondaire": "#1d4ed8",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Ré",
+        "alt": "Pastille bleue marquée Ré, la rédactrice"
+      }
+    },
+    "seo": {
+      "title": "Expert visibilité Google",
+      "persona_name": "Hugo",
+      "tagline": "Vous aide à être mieux trouvé sur Google",
+      "avatar": {
+        "couleur": "#047857",
+        "secondaire": "#047857",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Go",
+        "alt": "Pastille verte marquée Go, l'expert visibilité Google"
+      }
+    },
+    "ads": {
+      "title": "Responsable publicité",
+      "persona_name": "Sarah",
+      "tagline": "Prépare vos publicités sur Google, Facebook et LinkedIn",
+      "avatar": {
+        "couleur": "#b91c1c",
+        "secondaire": "#b91c1c",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Pu",
+        "alt": "Pastille rouge marquée Pu, la responsable publicité"
+      }
+    },
+    "market_watch": {
+      "title": "Observateur du marché",
+      "persona_name": "Karim",
+      "tagline": "Surveille vos concurrents et les tendances de votre marché",
+      "avatar": {
+        "couleur": "#6d28d9",
+        "secondaire": "#6d28d9",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Ve",
+        "alt": "Pastille violette marquée Ve, l'observateur du marché"
+      }
+    },
+    "social": {
+      "title": "Responsable réseaux sociaux",
+      "persona_name": "Inès",
+      "tagline": "Prépare vos publications pour Facebook, Instagram et LinkedIn",
+      "avatar": {
+        "couleur": "#be185d",
+        "secondaire": "#be185d",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "RS",
+        "alt": "Pastille rose marquée RS, la responsable réseaux sociaux"
+      }
+    },
+    "reporting": {
+      "title": "Analyste des résultats",
+      "persona_name": "Thomas",
+      "tagline": "Transforme vos chiffres en conseils concrets",
+      "avatar": {
+        "couleur": "#a16207",
+        "secondaire": "#a16207",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "An",
+        "alt": "Pastille ocre marquée An, l'analyste des résultats"
+      }
+    },
+    "reviewer": {
+      "title": "Relectrice qualité",
+      "persona_name": "Nadia",
+      "tagline": "Relit et corrige chaque livrable avant de vous le rendre",
+      "avatar": {
+        "couleur": "#0f766e",
+        "secondaire": "#0f766e",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "RQ",
+        "alt": "Pastille turquoise marquée RQ, la relectrice qualité"
+      }
+    },
+    "bench": {
+      "title": "Renfort",
+      "persona_name": "L'équipe de renfort",
+      "tagline": "Prend le relais si un expert est indisponible",
+      "avatar": {
+        "couleur": "#52525b",
+        "secondaire": "#52525b",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "+",
+        "alt": "Pastille grise marquée d'un plus, l'équipe de renfort"
+      }
+    }
+  },
+  "tiers": {
+    "bronze": "Essentiel",
+    "silver": "Confirmé",
+    "gold": "Expert"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "sensitive_sectors": [
+    "pompes funèbres",
+    "funéraire",
+    "obsèques",
+    "crématorium",
+    "marbrerie funéraire",
+    "santé",
+    "médical",
+    "médecin",
+    "hôpital",
+    "clinique",
+    "pharmacie",
+    "infirmier",
+    "psychologue",
+    "psychiatre",
+    "santé mentale",
+    "soins palliatifs",
+    "ehpad",
+    "juridique",
+    "avocat",
+    "notaire",
+    "huissier",
+    "aide aux victimes",
+    "violences",
+    "addictions",
+    "prévention du suicide",
+    "protection de l'enfance",
+    "hébergement d'urgence"
+  ]
+}
