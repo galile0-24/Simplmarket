@@ -1,8 +1,22 @@
 # Simplmarket
 
-Une agence marketing animée par des agents IA. On écrit une demande dans une interface de chat
-(« rédige la newsletter de novembre », « audite notre site », « prépare une campagne Google Ads »…)
-et l'agence renvoie un livrable prêt à l'emploi.
+**Simplmarket est une agence marketing en ligne, animée par une équipe d'agents IA**, pour les entreprises
+qui n'ont pas de service marketing. Le client décrit son besoin en une phrase (« rédige la newsletter de
+novembre », « audite notre site », « prépare une campagne Google Ads »…) et l'équipe lui renvoie un livrable
+prêt à l'emploi, qu'il relit et approuve avant toute diffusion.
+
+Depuis un seul espace, le client peut :
+
+- **confier ses missions** à six experts : contenu, SEO, publicité, veille, réseaux sociaux et résultats, en
+  joignant ses images si besoin ;
+- **publier ou programmer** ses posts sur Facebook, Instagram, LinkedIn et TikTok, et retrouver tout son
+  historique de publications ;
+- **préparer ses campagnes** Google, Meta et LinkedIn Ads, créées en pause ou en brouillon ;
+- **centraliser ses messages** et commentaires, avec des réponses proposées par l'IA ;
+- **suivre ses résultats** et sa consommation dans un tableau de bord.
+
+L'interface s'adapte à chaque entreprise : à partir de son site, Simplmarket reprend son logo, sa couleur et
+son secteur. Chaque client dispose d'un espace isolé.
 
 Chaque demande suit le même chemin :
 
