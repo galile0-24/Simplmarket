@@ -71,3 +71,67 @@ def test_sans_application_insights_la_telemetrie_reste_locale(monkeypatch):
     monkeypatch.setenv("APPLICATIONINSIGHTS_CONNECTION_STRING", "InstrumentationKey=00000000-0000-0000-0000-000000000000")
     telemetrie.configurer()
     assert appels == [{"logger_name": "app", "enable_live_metrics": True}]
+
+
+class FauxDepot(FauxAsync):
+    """Remplace BlobServiceClient pour les images : un conteneur en mémoire."""
+
+    fichiers: dict = {}
+
+    def __init__(self, url, credential):
+        pass
+
+    def get_blob_client(self, conteneur, nom):
+        self.cible = (conteneur, nom)
+        return self
+
+    async def upload_blob(self, donnees, **_):
+        FauxDepot.fichiers[self.cible] = donnees
+
+    async def download_blob(self):
+        from azure.core.exceptions import ResourceNotFoundError
+
+        if self.cible not in FauxDepot.fichiers:
+            raise ResourceNotFoundError("absent")
+        contenu = FauxDepot.fichiers[self.cible]
+
+        class Flux:
+            async def readall(self):
+                return contenu
+
+        return Flux()
+
+    async def delete_blob(self):
+        from azure.core.exceptions import ResourceNotFoundError
+
+        if FauxDepot.fichiers.pop(self.cible, None) is None:
+            raise ResourceNotFoundError("absent")
+
+
+def test_les_images_vont_dans_blob_storage_quand_il_est_configure(monkeypatch):
+    monkeypatch.setenv("STOCKAGE_URL", "https://compte.blob.core.windows.net")
+    settings.cache_clear()
+    stockage.stockage.cache_clear()
+    monkeypatch.setattr(stockage, "DefaultAzureCredential", FauxAsync)
+    monkeypatch.setattr(stockage, "BlobServiceClient", FauxDepot)
+    FauxDepot.fichiers = {}
+    try:
+        depot = stockage.stockage()
+        assert isinstance(depot, stockage.StockageBlob)
+        asyncio.run(depot.ecrire("espace/photo.jpg", b"jpeg"))
+        assert FauxDepot.fichiers == {("livrables", "medias/espace/photo.jpg"): b"jpeg"}
+        assert asyncio.run(depot.lire("espace/photo.jpg")) == b"jpeg"
+        asyncio.run(depot.supprimer("espace/photo.jpg"))
+        asyncio.run(depot.supprimer("espace/photo.jpg"))  # déjà supprimée : sans erreur
+        with pytest.raises(OSError):
+            asyncio.run(depot.lire("espace/photo.jpg"))
+    finally:
+        stockage.stockage.cache_clear()
+
+
+def test_sans_blob_storage_les_images_restent_sur_le_disque():
+    stockage.stockage.cache_clear()
+    try:
+        assert isinstance(stockage.stockage(), stockage.StockageLocal)
+    finally:
+        stockage.stockage.cache_clear()

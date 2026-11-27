@@ -1,9 +1,18 @@
-"""Appels au modèle : par l'API Gemini, ou simulés (gratuits) pour les tests et la démo cloud."""
+"""Appels au modèle : par l'API Gemini (par défaut), ou simulés (gratuits) pour les tests et la démo cloud.
+
+Le modèle principal (FOURNISSEUR_PRINCIPAL, Gemini par défaut) est titulaire de chaque poste. Claude, DeepSeek
+et GPT sont des remplaçants facultatifs : sans clé d'API, ils restent sur le banc ; avec une clé, ils entrent
+automatiquement si le titulaire échoue.
+"""
 import asyncio
+import base64
+import contextvars
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 
+import anthropic
 import httpx
 from google import genai
 from google.genai import errors as genai_errors
@@ -11,8 +20,8 @@ from google.genai import types as genai_types
 
 from .agents import AGENTS
 from .config import settings
-
-log = logging.getLogger(__name__)
+from .consommation import Appel, noter
+from .credits import autorise
 
 # Outils de Gemini : recherche Google et lecture d'URL.
 OUTILS_GEMINI = {
@@ -32,6 +41,22 @@ DELAI_GEMINI_MS = 180_000
 # Gemini signale un refus par ces raisons d'arrêt, avec une réponse vide.
 ARRETS_REFUS_GEMINI = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "OTHER"}
 
+# Modèles qui acceptent le repli automatique côté serveur en cas de refus.
+MODELES_AVEC_REPLI = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5"}
+
+OUTILS_SERVEUR = {
+    "web_search": {"type": "web_search_20260209", "name": "web_search", "max_uses": 5},
+    "web_fetch": {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 3},
+}
+# Les variantes à filtrage dynamique ne sont pas disponibles sur Haiku : versions de base.
+OUTILS_SERVEUR_BASE = {
+    "web_search": {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
+    "web_fetch": {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 3},
+}
+
+# Un tour d'outils serveur trop long est mis en pause par l'API : on le relance au plus ce nombre de fois.
+MAX_REPRISES_PAUSE = 5
+
 
 class ErreurDefinitive(Exception):
     """Erreur qu'il est inutile de retenter (requête refusée, clé invalide…)."""
@@ -41,8 +66,211 @@ class ErreurTemporaire(Exception):
     """Erreur passagère (limite de débit, service surchargé) : la tâche sera retentée."""
 
 
+log = logging.getLogger(__name__)
+
+# Mode allégé de l'abonnement : la mission en cours utilise le modèle léger (posé par le worker).
+LEGER: contextvars.ContextVar[bool] = contextvars.ContextVar("leger", default=False)
+
+# Images jointes à la mission en cours (JPEG), posées par le worker : seul l'expert du poste les reçoit.
+IMAGES: contextvars.ContextVar[tuple[bytes, ...]] = contextvars.ContextVar("images", default=())
+
+
+def _base64(image: bytes) -> str:
+    return base64.b64encode(image).decode()
+
+
 def simule() -> bool:
     return settings().generateur == "simule"
+
+
+# Le titulaire, puis les remplaçants dans l'ordre où ils entrent en jeu.
+FOURNISSEURS = {"claude": "Claude", "deepseek": "DeepSeek", "gemini": "Gemini", "openai": "GPT"}
+
+# Remplaçants : API compatibles OpenAI (adresse, réglage de la clé, réglage du modèle).
+COMPATIBLES = {
+    "deepseek": ("https://api.deepseek.com", "deepseek_api_key", "modele_deepseek"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini_api_key", "modele_gemini"),
+    "openai": ("https://api.openai.com/v1", "openai_api_key", "modele_openai"),
+}
+
+
+def disponible(fournisseur: str) -> bool:
+    """Un remplaçant sans clé reste sur le banc (en mode simulé, tout le monde peut jouer)."""
+    if simule() or fournisseur == "claude":
+        return True
+    return bool(getattr(settings(), COMPATIBLES[fournisseur][1]))
+
+
+def modele_de(fournisseur: str) -> str:
+    reglages = settings()
+    return reglages.modele if fournisseur == "claude" else getattr(reglages, COMPATIBLES[fournisseur][2])
+
+
+async def appeler_compatible(
+    fournisseur: str, system: str, contenu: str, schema: dict | None = None, images: tuple[bytes, ...] = ()
+) -> str:
+    """Appel à un remplaçant par l'API Chat Completions. Pas d'outils serveur : pas de recherche web."""
+    adresse, reglage_cle, _ = COMPATIBLES[fournisseur]
+    nom = FOURNISSEURS[fournisseur]
+    if schema:
+        contenu += (
+            "\n\nRéponds uniquement avec un objet JSON conforme à ce schéma, sans texte autour : "
+            + json.dumps(schema, ensure_ascii=False)
+        )
+    message: str | list = contenu
+    if images and fournisseur == "deepseek":
+        # DeepSeek ne lit pas les images : il travaille sans, et le dit.
+        message = contenu + "\n\nLe client a joint des images que tu ne peux pas voir : signale-le dans ta réponse."
+    elif images:
+        message = [
+            *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_base64(i)}"}} for i in images),
+            {"type": "text", "text": contenu},
+        ]
+    try:
+        async with httpx.AsyncClient(timeout=300) as client:
+            reponse = await client.post(
+                f"{adresse}/chat/completions",
+                headers={"Authorization": f"Bearer {getattr(settings(), reglage_cle)}"},
+                json={
+                    "model": modele_de(fournisseur),
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": message}],
+                },
+            )
+    except httpx.HTTPError as e:
+        raise ErreurTemporaire(f"{nom} injoignable : {e}") from e
+    if reponse.status_code in (408, 429) or reponse.status_code >= 500:
+        raise ErreurTemporaire(f"API {nom} ({reponse.status_code}) : {reponse.text[:300]}")
+    if reponse.status_code >= 400:
+        raise ErreurDefinitive(f"API {nom} ({reponse.status_code}) : {reponse.text[:300]}")
+    corps = reponse.json()
+    usage = corps.get("usage") or {}
+    noter(Appel(fournisseur, corps.get("model") or modele_de(fournisseur),
+                usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)))
+    texte = (corps["choices"][0]["message"]["content"] or "").strip()
+    if schema:
+        objet = re.search(r"\{.*\}", texte, re.S)
+        texte = objet.group(0) if objet else texte
+    return texte
+
+
+async def jouer(
+    titulaire: str,
+    system: str,
+    contenu: str,
+    simulation: Callable[[], Awaitable[str]],
+    outils: tuple[str, ...] = (),
+    effort: str | None = None,
+    schema: dict | None = None,
+    images: tuple[bytes, ...] = (),
+) -> tuple[str, str]:
+    """Fait jouer le titulaire du poste ; s'il échoue, les remplaçants disponibles entrent un par un.
+
+    Renvoie (texte, fournisseur qui a joué). Si tout le monde échoue, l'erreur du dernier est levée.
+    """
+    # Seuls les modèles qui ont encore du crédit jouent (le titulaire passe son tour s'il n'en a plus).
+    ordre = [f for f in (titulaire, *(f for f in FOURNISSEURS if f != titulaire and disponible(f))) if autorise(f)]
+    if not ordre:
+        raise ErreurDefinitive("Plus de crédit sur aucun modèle : rechargez dans l'onglet Crédits.")
+    if ordre[0] != titulaire:
+        log.info("%s n'a plus de crédit : %s prend le relais", FOURNISSEURS[titulaire], FOURNISSEURS[ordre[0]])
+    erreur: Exception | None = None
+    for fournisseur in ordre:
+        try:
+            avec_images = {"images": images} if images else {}
+            if simule():
+                if fournisseur == settings().panne_simulee:
+                    raise ErreurTemporaire(f"{FOURNISSEURS[fournisseur]} : panne simulée")
+                return await simulation(), fournisseur
+            if fournisseur == "claude":
+                return await appeler_claude(system, contenu, outils, effort, schema, **avec_images), fournisseur
+            if fournisseur == "gemini" and disponible("gemini"):
+                # Gemini natif : recherche Google et lecture des pages citées dans la demande.
+                return await appeler_gemini(system, contenu, outils, effort, schema), fournisseur
+            if not disponible(fournisseur):
+                log.info("%s sans clé d'API : passe son tour", FOURNISSEURS[fournisseur])
+                raise ErreurDefinitive(f"{FOURNISSEURS[fournisseur]} n'est pas disponible pour le moment.")
+            consigne = system
+            if outils:
+                consigne += " Tu n'as pas accès au web : signale clairement les informations à vérifier."
+            return await appeler_compatible(fournisseur, consigne, contenu, schema, **avec_images), fournisseur
+        except (ErreurTemporaire, ErreurDefinitive) as e:
+            log.warning("%s sort sur erreur (%s), entrée du remplaçant suivant", FOURNISSEURS[fournisseur], e)
+            erreur = e
+    raise erreur  # type: ignore[misc]
+
+
+async def appeler_claude(
+    system: str,
+    contenu: str,
+    outils: tuple[str, ...] = (),
+    effort: str | None = None,
+    schema: dict | None = None,
+    images: tuple[bytes, ...] = (),
+) -> str:
+    reglages = settings()
+    modele = reglages.modele_leger if LEGER.get() else reglages.modele
+    client = anthropic.AsyncAnthropic(api_key=reglages.anthropic_api_key or None)
+    options: dict = {}
+    if modele in MODELES_AVEC_REPLI:
+        options = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+    if outils:
+        catalogue = OUTILS_SERVEUR_BASE if "haiku" in modele else OUTILS_SERVEUR
+        options["tools"] = [catalogue[nom] for nom in outils]
+    config_sortie: dict = {"effort": effort or reglages.effort}
+    if schema:
+        config_sortie["format"] = {"type": "json_schema", "schema": schema}
+
+    corps: str | list = contenu
+    if images:
+        corps = [
+            *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _base64(i)}}
+              for i in images),
+            {"type": "text", "text": contenu},
+        ]
+    messages: list = [{"role": "user", "content": corps}]
+    try:
+        for _ in range(MAX_REPRISES_PAUSE + 1):
+            reponse = await client.beta.messages.create(
+                model=modele,
+                max_tokens=16000,
+                output_config=config_sortie,
+                system=system,
+                messages=messages,
+                **options,
+            )
+            # Chaque reprise après une pause est un appel facturé : on les note toutes.
+            usage = reponse.usage
+            outils_serveur = usage.server_tool_use
+            noter(Appel(
+                "claude",
+                reponse.model,
+                usage.input_tokens + (usage.cache_creation_input_tokens or 0),
+                usage.output_tokens,
+                usage.cache_read_input_tokens or 0,
+                outils_serveur.web_search_requests if outils_serveur else 0,
+            ))
+            if reponse.stop_reason != "pause_turn":
+                break
+            messages = [*messages, {"role": "assistant", "content": reponse.content}]
+    except (
+        anthropic.RateLimitError,
+        anthropic.OverloadedError,
+        anthropic.ServiceUnavailableError,
+        anthropic.InternalServerError,
+        anthropic.APIConnectionError,
+    ) as e:
+        raise ErreurTemporaire(str(e)) from e
+    except anthropic.APIStatusError as e:
+        raise ErreurDefinitive(f"API Claude ({e.status_code}) : {e.message}") from e
+
+    if reponse.stop_reason == "refusal":
+        raise ErreurDefinitive("Le modèle a refusé cette demande.")
+    # Avec des outils, le texte écrit avant les recherches (« Je vais chercher… ») n'est pas la réponse :
+    # on garde le texte qui suit le dernier bloc d'outil.
+    blocs = list(reponse.content)
+    dernier_outil = max((i for i, b in enumerate(blocs) if b.type != "text"), default=-1)
+    texte = "".join(b.text for b in blocs[dernier_outil + 1 :] if b.type == "text").strip()
+    return texte or "".join(b.text for b in blocs if b.type == "text").strip()
 
 
 async def appeler_modele(
@@ -51,9 +279,15 @@ async def appeler_modele(
     outils: tuple[str, ...] = (),
     effort: str | None = None,
     schema: dict | None = None,
+    images: tuple[bytes, ...] = (),
 ) -> str:
-    """Point d'entrée unique des agents vers le modèle (remplacé par un faux dans les tests)."""
-    return await appeler_gemini(system, contenu, outils, effort, schema)
+    """Appel direct au modèle principal, hors des postes du graphe (aperçu, propositions, détection…)."""
+    principal = settings().fournisseur_principal
+    if principal == "gemini":
+        return await appeler_gemini(system, contenu, outils, effort, schema)
+    if principal == "claude" or principal not in COMPATIBLES:
+        return await appeler_claude(system, contenu, outils, effort, schema, images=images)
+    return await appeler_compatible(principal, system, contenu, schema, images=images)
 
 
 async def appeler_gemini(
@@ -107,6 +341,10 @@ async def appeler_gemini(
     except httpx.HTTPError as e:
         raise ErreurTemporaire(str(e)) from e
 
+    usage = getattr(reponse, "usage_metadata", None)
+    if usage:
+        noter(Appel("gemini", reglages.modele_gemini, usage.prompt_token_count or 0,
+                    (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)))
     candidat = reponse.candidates[0] if reponse.candidates else None
     texte = (reponse.text or "").strip()
     if not texte:
@@ -146,17 +384,21 @@ SCHEMA_ROUTAGE = {
 }
 
 
-async def choisir_agent(demande: str, historique: str) -> tuple[str, str]:
-    """Renvoie (clé de l'agent, raison du choix)."""
-    if simule():
+async def choisir_agent(demande: str, historique: str, titulaire: str = "claude") -> tuple[str, str, str]:
+    """Renvoie (clé de l'agent, raison du choix, fournisseur qui a joué)."""
+
+    async def simulation() -> str:
         await asyncio.sleep(settings().duree_etape_simulee / 3)
         texte = demande.lower()
         scores = {cle: sum(mot in texte for mot in a.mots_cles) for cle, a in AGENTS.items()}
         cle = max(scores, key=scores.get) if max(scores.values()) else "contenu"
-        return cle, f"Mots-clés de la demande proches du périmètre de l'{AGENTS[cle].nom}."
+        raison = f"Mots-clés de la demande proches du périmètre de l'{AGENTS[cle].nom}."
+        return json.dumps({"agent": cle, "raison": raison})
 
     catalogue = "\n".join(f"- {cle} : {a.description}" for cle, a in AGENTS.items())
-    reponse = await appeler_modele(
+    reponse, fournisseur = await jouer(
+        titulaire,
+        simulation=simulation,
         system="Tu es le superviseur d'une agence marketing. Tu confies chaque demande à l'agent le plus adapté.",
         contenu=(
             f"Agents disponibles :\n{catalogue}\n\n"
@@ -166,8 +408,13 @@ async def choisir_agent(demande: str, historique: str) -> tuple[str, str]:
         effort="low",
         schema=SCHEMA_ROUTAGE,
     )
-    choix = json.loads(reponse)
-    return choix["agent"], choix["raison"]
+    try:
+        choix = json.loads(reponse)
+    except ValueError as e:
+        raise ErreurDefinitive(f"Réponse illisible du superviseur : {reponse[:200]}") from e
+    if choix.get("agent") not in AGENTS:
+        raise ErreurDefinitive(f"Agent inconnu choisi par le superviseur : {choix.get('agent')}")
+    return choix["agent"], choix["raison"], fournisseur
 
 
 # --- Agents -------------------------------------------------------------------------------------
@@ -184,23 +431,102 @@ def _consigne_agent(demande: str, contexte: str, historique: str) -> str:
     return "\n\n".join(parties)
 
 
-async def executer_agent(cle: str, demande: str, contexte: str, historique: str) -> str:
+async def executer_agent(
+    cle: str, demande: str, contexte: str, historique: str, titulaire: str = "claude", donnees: str = ""
+) -> tuple[str, str]:
+    """Renvoie (livrable, fournisseur qui a joué le poste).
+
+    « donnees » : mesures réelles collectées avant l'appel (PageSpeed, Search Console…), à exploiter en priorité.
+    """
     agent = AGENTS[cle]
-    if simule():
+    images = IMAGES.get()
+
+    async def simulation() -> str:
         await asyncio.sleep(settings().duree_etape_simulee)
-        return _simuler_agent(cle, demande, contexte)
-    return await appeler_modele(
-        system=agent.consigne,
-        contenu=_consigne_agent(demande, contexte, historique),
-        outils=agent.outils,
+        livrable = _simuler_agent(cle, demande, contexte)
+        if images:
+            livrable = f"*{len(images)} image(s) jointe(s) reçue(s) par l'expert.*\n\n{livrable}"
+        return f"## Données mesurées\n\n{donnees}\n\n{livrable}" if donnees else livrable
+
+    contenu = _consigne_agent(demande, contexte, historique)
+    if donnees:
+        contenu = (
+            "Données mesurées par les outils Google (réelles et à jour) : appuie ton livrable dessus en priorité "
+            f"et cite les chiffres.\n\n{donnees}\n\n{contenu}"
+        )
+    if images:
+        contenu = f"Le client a joint {len(images)} image(s) à sa demande : appuie ton livrable sur ce qu'elles montrent.\n\n{contenu}"
+    return await jouer(
+        titulaire, simulation=simulation, system=agent.consigne, contenu=contenu, outils=agent.outils, images=images
     )
 
 
-async def relire(cle: str, demande: str, contexte: str, brouillon: str) -> str:
+SCHEMA_PLAN_ADS = {
+    "type": "object",
+    "properties": {
+        "nom": {"type": "string"},
+        "budget_quotidien_eur": {"type": "number"},
+        "url_finale": {"type": "string"},
+        "mots_cles": {"type": "array", "items": {"type": "string"}},
+        "titres": {"type": "array", "items": {"type": "string"}},
+        "descriptions": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["nom", "budget_quotidien_eur", "url_finale", "mots_cles", "titres", "descriptions"],
+    "additionalProperties": False,
+}
+
+
+async def extraire_plan_ads(demande: str, livrable: str, site: str) -> dict:
+    """Transforme le livrable de l'agent Publicité en campagne Google Ads Search prête à créer."""
     if simule():
+        return _simuler_plan_ads(demande, site)
+    texte = await appeler_modele(
+        system="Tu convertis des plans de campagne marketing en paramètres Google Ads, sans rien inventer d'autre.",
+        contenu=(
+            "À partir du plan ci-dessous, prépare une campagne Google Ads Search :\n"
+            "- nom : court et explicite ;\n"
+            "- budget_quotidien_eur : budget par jour (un budget total ou mensuel se divise par 30) ;\n"
+            f"- url_finale : la page d'atterrissage du plan, sinon le site de la marque ({site or 'inconnu'}) ;\n"
+            "- mots_cles : 5 à 20 mots-clés de recherche, sans les mots-clés négatifs ;\n"
+            "- titres : 3 à 15 titres de 30 caractères maximum, espaces compris ;\n"
+            "- descriptions : 2 à 4 descriptions de 90 caractères maximum.\n\n"
+            f"Demande initiale : {demande}\n\nPlan :\n{livrable}"
+        ),
+        effort="low",
+        schema=SCHEMA_PLAN_ADS,
+    )
+    try:
+        return json.loads(texte)
+    except ValueError as e:
+        raise ErreurDefinitive(f"Plan Google Ads illisible : {texte[:200]}") from e
+
+
+def _simuler_plan_ads(demande: str, site: str) -> dict:
+    return {
+        "nom": demande[:60].rstrip(" .") or "Campagne de lancement",
+        "budget_quotidien_eur": 30,
+        "url_finale": site if site.startswith("http") else (f"https://{site}" if site else ""),
+        "mots_cles": ["logiciel facturation pme", "facture électronique", "logiciel devis facture", "facturation en ligne"],
+        "titres": ["Facturation simple pour PME", "Essai gratuit 30 jours", "Gagnez 2 h par semaine", "Prêt en 5 minutes"],
+        "descriptions": [
+            "Créez devis et factures en quelques clics. Sans engagement, support en français.",
+            "L'outil pensé pour les PME : facture électronique conforme et relances automatiques.",
+        ],
+    }
+
+
+async def relire(
+    cle: str, demande: str, contexte: str, brouillon: str, titulaire: str = "claude"
+) -> tuple[str, str]:
+    """Renvoie (livrable relu, fournisseur qui a joué)."""
+
+    async def simulation() -> str:
         await asyncio.sleep(settings().duree_etape_simulee / 2)
         return brouillon + "\n\n---\n*Relu et validé par l'agent Relecture : ton, clarté et cohérence avec la marque.*"
-    texte = await appeler_modele(
+
+    texte, fournisseur = await jouer(
+        titulaire,
+        simulation=simulation,
         system=(
             "Tu es l'agent Relecture d'une agence marketing. Tu vérifies et améliores le livrable d'un autre "
             "agent : exactitude, clarté, ton de la marque, orthographe, appel à l'action. Conserve la structure "
@@ -212,13 +538,14 @@ async def relire(cle: str, demande: str, contexte: str, brouillon: str) -> str:
             + f"Demande initiale : {demande}\n\nLivrable de l'{AGENTS[cle].nom} :\n\n{brouillon}"
         ),
     )
+    if simule():
+        return texte, fournisseur
     # L'avertissement et les sources ne dépendent pas du modèle : la relecture peut les retirer.
     debut_sources = brouillon.rfind(TITRE_SOURCES)
     if debut_sources != -1 and TITRE_SOURCES.strip() not in texte:
         texte += brouillon[debut_sources:]
-    reglages = settings()
-    sans_recherche = reglages.generateur == "gemini" and not reglages.recherche_web
-    return (AVIS_SANS_RECHERCHE if sans_recherche and "web_search" in AGENTS[cle].outils else "") + texte
+    sans_recherche = not settings().recherche_web
+    return (AVIS_SANS_RECHERCHE if sans_recherche and "web_search" in AGENTS[cle].outils else "") + texte, fournisseur
 
 
 # --- Simulation ---------------------------------------------------------------------------------
@@ -276,3 +603,33 @@ def _simuler_agent(cle: str, demande: str, contexte: str) -> str:
         ),
     }
     return gabarits[cle]
+
+
+# --- Boîte de réception ------------------------------------------------------------------------
+
+
+async def proposer_reponse(message: str, plateforme: str, contexte: str, titulaire: str = "claude") -> str:
+    """Réponse proposée par l'agent Réseaux sociaux à un commentaire ou un message ; le client la relit avant envoi."""
+
+    async def simulation() -> str:
+        await asyncio.sleep(settings().duree_etape_simulee / 3)
+        marque = re.search(r"^Marque : (.+)$", contexte, re.M)
+        nom = marque.group(1) if marque else "toute l'équipe"
+        if "?" in message:
+            return f"Bonjour et merci pour votre message ! Nous vous répondons avec plaisir en privé dès aujourd'hui. À très vite, {nom}"
+        return f"Merci beaucoup pour votre gentil message, ça nous fait très plaisir ! {nom}"
+
+    texte, _ = await jouer(
+        titulaire,
+        simulation=simulation,
+        system=(
+            "Tu es l'agent Réseaux sociaux d'une agence marketing. Tu rédiges la réponse publique ou privée d'une "
+            "entreprise à un client sur les réseaux sociaux : courte (1 à 3 phrases), chaleureuse, dans le ton de "
+            "la marque, sans promesse que l'entreprise ne pourrait pas tenir. Si une information manque (horaires, "
+            "prix), propose de la donner en message privé. Renvoie uniquement le texte de la réponse."
+        ),
+        contenu=(f"Profil de la marque :\n{contexte}\n\n" if contexte else "")
+        + f"Plateforme : {plateforme}\nMessage du client :\n{message}",
+        effort="low",
+    )
+    return texte.strip()

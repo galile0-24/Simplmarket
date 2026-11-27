@@ -5,6 +5,8 @@ SQLAlchemy[asyncio]==2.0.55
 asyncpg==0.32.0
 arq==0.28.0
 google-genai==2.34.0
+# Claude : remplaçant facultatif (ou modèle principal avec FOURNISSEUR_PRINCIPAL=claude)
+anthropic==2.3.0
 httpx==0.28.1
 langgraph==1.2.18
 # Azure : télémétrie (Application Insights), identité managée et archives Blob
@@ -12,3 +14,4 @@ azure-monitor-opentelemetry==1.8.12
 azure-identity==1.27.0
 azure-storage-blob==12.31.1
 aiohttp==3.14.5
+Pillow==11.3.0

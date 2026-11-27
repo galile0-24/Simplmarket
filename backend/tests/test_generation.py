@@ -142,11 +142,16 @@ def test_reponse_vide_bloquee_est_un_refus(client):
 
 
 def relire_avec(monkeypatch, brouillon, relecture):
-    async def faux_modele(**_):
+    async def faux_modele(*_, **__):
         return relecture
 
-    monkeypatch.setattr(generation, "appeler_modele", faux_modele)
-    return asyncio.run(generation.relire("veille", "Demande", "", brouillon))
+    # Gemini, modèle principal, joue le poste de relecture.
+    monkeypatch.setattr(generation, "appeler_gemini", faux_modele)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    settings.cache_clear()
+    texte, fournisseur = asyncio.run(generation.relire("veille", "Demande", "", brouillon, titulaire="gemini"))
+    assert fournisseur == "gemini"
+    return texte
 
 
 def test_la_relecture_ne_peut_pas_retirer_l_avertissement(monkeypatch):
@@ -169,9 +174,10 @@ def test_mode_simule_de_bout_en_bout(monkeypatch):
     settings.cache_clear()
 
     async def parcours():
-        cle, _ = await generation.choisir_agent("Fais un audit SEO du site", "")
-        brouillon = await generation.executer_agent(cle, "audit", "", "")
-        return cle, await generation.relire(cle, "audit", "", brouillon)
+        cle, *_ = await generation.choisir_agent("Fais un audit SEO du site", "")
+        brouillon, _ = await generation.executer_agent(cle, "audit", "", "")
+        final, _ = await generation.relire(cle, "audit", "", brouillon)
+        return cle, final
 
     cle, final = asyncio.run(parcours())
     assert cle == "seo"
