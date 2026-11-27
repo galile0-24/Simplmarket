@@ -2,8 +2,9 @@
 
 - Archives des livrables approuvés dans Blob Storage : l'accès se fait avec l'identité managée du pod
   (Workload Identity), sans clé ni chaîne de connexion.
-- Images envoyées par les clients : sur le disque (DOSSIER_MEDIAS) ; le reste de l'application ne connaît que
-  la clé du fichier.
+- Images envoyées par les clients : dans le même compte Blob Storage (préfixe « medias/ ») quand STOCKAGE_URL
+  est renseignée, ce qui les garde d'un pod et d'un déploiement à l'autre ; sinon sur le disque (DOSSIER_MEDIAS).
+  Le reste de l'application ne connaît que la clé du fichier.
 """
 import asyncio
 import os
@@ -12,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
+from azure.core.exceptions import AzureError, ResourceNotFoundError
 from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob import ContentSettings
 from azure.storage.blob.aio import BlobServiceClient
@@ -73,6 +75,49 @@ class StockageLocal:
         await asyncio.to_thread(self._chemin(cle).unlink, True)
 
 
+class StockageBlob:
+    """Images dans Blob Storage, avec l'identité managée du pod (aucune clé).
+
+    Les erreurs d'Azure deviennent des OSError, comme celles du disque : l'application les traite pareil.
+    """
+
+    PREFIXE = "medias/"
+
+    def __init__(self, url: str, conteneur: str) -> None:
+        self.url, self.conteneur = url, conteneur
+
+    async def _blob(self, cle: str, action):
+        try:
+            async with (
+                DefaultAzureCredential() as identite,
+                BlobServiceClient(self.url, credential=identite) as client,
+            ):
+                return await action(client.get_blob_client(self.conteneur, f"{self.PREFIXE}{cle}"))
+        except ResourceNotFoundError as e:
+            raise FileNotFoundError(cle) from e
+        except AzureError as e:
+            raise OSError(f"Blob Storage : {e}") from e
+
+    async def ecrire(self, cle: str, octets: bytes) -> None:
+        await self._blob(cle, lambda b: b.upload_blob(
+            octets, overwrite=True, content_settings=ContentSettings(content_type="image/jpeg")))
+
+    async def lire(self, cle: str) -> bytes:
+        async def telecharger(blob):
+            return await (await blob.download_blob()).readall()
+
+        return await self._blob(cle, telecharger)
+
+    async def supprimer(self, cle: str) -> None:
+        try:
+            await self._blob(cle, lambda b: b.delete_blob())
+        except FileNotFoundError:
+            pass
+
+
 @lru_cache
 def stockage() -> Stockage:
-    return StockageLocal(settings().dossier_medias)
+    reglages = settings()
+    if reglages.stockage_url:
+        return StockageBlob(reglages.stockage_url, reglages.conteneur_livrables)
+    return StockageLocal(reglages.dossier_medias)
