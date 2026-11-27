@@ -22,8 +22,15 @@ server {
         return 404;
     }
 
+    # Métriques internes : lues par Prometheus directement sur api:8000, jamais exposées au public.
+    location /api/metrics {
+        return 404;
+    }
+
     location /api/ {
         proxy_pass ${API_URL}/;
+        # Images envoyées avec le bouton + (10 Mo au maximum, vérifié aussi par l'API).
+        client_max_body_size 11m;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         # Sans pod d'API prêt (base coupée, par exemple), une erreur rapide plutôt qu'une page qui reste bloquée.

@@ -1,0 +1,156 @@
+{
+  "id": "kitchen",
+  "label": "Brigade",
+  "description": "Les experts forment une brigade de cuisine : le chef reçoit la commande, chaque poste prépare sa part et le chef de passe vérifie tout avant le service. Pour les métiers de bouche et de la restauration.",
+  "sectors": [
+    "boulangerie",
+    "pâtisserie",
+    "restaurant",
+    "traiteur",
+    "café",
+    "bar",
+    "brasserie",
+    "food truck",
+    "épicerie fine",
+    "chocolaterie",
+    "fromagerie",
+    "boucherie",
+    "caviste",
+    "salon de thé"
+  ],
+  "vocabulary": {
+    "team": "La brigade",
+    "mission": "Commande",
+    "missions": "Commandes",
+    "deliverable_ready": "Envoyé : votre livrable est prêt",
+    "substitute": "Commis en renfort",
+    "step_received": "Commande reçue",
+    "step_working": "En préparation",
+    "step_review": "Contrôle au passe",
+    "step_ready": "Servi : c'est prêt"
+  },
+  "roles": {
+    "supervisor": {
+      "title": "Chef de cuisine",
+      "persona_name": "Chef Antoine",
+      "tagline": "Lit votre demande et la confie au bon membre de la brigade",
+      "avatar": {
+        "couleur": "#1f2937",
+        "secondaire": "#1f2937",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "CC",
+        "alt": "Pastille anthracite marquée CC, le chef de cuisine"
+      }
+    },
+    "content": {
+      "title": "Pâtissière",
+      "persona_name": "Camille",
+      "tagline": "Écrit vos articles, newsletters et e-mails",
+      "avatar": {
+        "couleur": "#9d174d",
+        "secondaire": "#9d174d",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Pâ",
+        "alt": "Pastille framboise marquée Pâ, la pâtissière"
+      }
+    },
+    "seo": {
+      "title": "Maître d'hôtel",
+      "persona_name": "Julien",
+      "tagline": "Vous aide à être mieux trouvé sur Google",
+      "avatar": {
+        "couleur": "#1e3a8a",
+        "secondaire": "#1e3a8a",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "MH",
+        "alt": "Pastille bleu nuit marquée MH, le maître d'hôtel"
+      }
+    },
+    "ads": {
+      "title": "Chef de rang",
+      "persona_name": "Sofiane",
+      "tagline": "Prépare vos publicités pour attirer de nouveaux clients",
+      "avatar": {
+        "couleur": "#b91c1c",
+        "secondaire": "#b91c1c",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "CR",
+        "alt": "Pastille rouge marquée CR, le chef de rang"
+      }
+    },
+    "market_watch": {
+      "title": "Économe",
+      "persona_name": "Marc",
+      "tagline": "Surveille vos concurrents et les tendances de votre marché",
+      "avatar": {
+        "couleur": "#3f6212",
+        "secondaire": "#3f6212",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Éc",
+        "alt": "Pastille vert olive marquée Éc, l'économe"
+      }
+    },
+    "social": {
+      "title": "Cheffe de partie",
+      "persona_name": "Lina",
+      "tagline": "Prépare vos publications pour les réseaux sociaux",
+      "avatar": {
+        "couleur": "#c2410c",
+        "secondaire": "#c2410c",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "CP",
+        "alt": "Pastille orange marquée CP, la cheffe de partie"
+      }
+    },
+    "reporting": {
+      "title": "Second de cuisine",
+      "persona_name": "Paul",
+      "tagline": "Fait le point sur vos chiffres et vous conseille",
+      "avatar": {
+        "couleur": "#78350f",
+        "secondaire": "#78350f",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Se",
+        "alt": "Pastille brun cacao marquée Se, le second de cuisine"
+      }
+    },
+    "reviewer": {
+      "title": "Chef de passe",
+      "persona_name": "Nora",
+      "tagline": "Vérifie chaque livrable avant qu'il vous soit servi",
+      "avatar": {
+        "couleur": "#0f766e",
+        "secondaire": "#0f766e",
+        "encre": "#ffffff",
+        "motif": "uni",
+        "symbole": "Pa",
+        "alt": "Pastille turquoise marquée Pa, la cheffe de passe"
+      }
+    },
+    "bench": {
+      "title": "Commis en renfort",
+      "persona_name": "Les commis",
+      "tagline": "Prennent le relais si un membre de la brigade est indisponible",
+      "avatar": {
+        "couleur": "#f5f5f4",
+        "secondaire": "#d6d3d1",
+        "encre": "#292524",
+        "motif": "damier",
+        "symbole": "+",
+        "alt": "Pastille à damier blanc et gris marquée d'un plus, les commis en renfort"
+      }
+    }
+  },
+  "tiers": {
+    "bronze": "Une toque",
+    "silver": "Deux toques",
+    "gold": "Trois toques"
+  }
+}
